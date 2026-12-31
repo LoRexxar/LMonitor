@@ -1,6 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=17';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=18';
+import { createHdrBloomComposer, createAdaptiveQuality } from './visual-fx.js?v=1';
 import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
@@ -135,6 +136,8 @@ export function mount(host, {
 
   const renderer = new T.WebGLRenderer({ canvas: stage, antialias: !mobile, powerPreference: 'high-performance' });
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
+  const bloomComposer = createHdrBloomComposer(renderer);
+  const adaptiveQuality = createAdaptiveQuality({ initialTier: mobile ? 0 : 2, locked: exporting });
 
   const isMythicDiff = journalDifficulty === 16 || journalDifficulty === 233;
   const demoData = buildBossDemoData(boss.k, isMythicDiff);
@@ -291,7 +294,10 @@ export function mount(host, {
     root.style.width = w + 'px';
     const dpr = Math.min(devicePixelRatio || 1, style === 'real3d' && !mobile ? 1.65 : 1.25);
     const s = scales[quality] * clamp(w * dpr / WIDTH, 0.65, 1.6);
-    renderer.setSize(Math.round(WIDTH * s), Math.round(HEIGHT * s), false);
+    const rw = Math.round(WIDTH * s);
+    const rh = Math.round(HEIGHT * s);
+    renderer.setSize(rw, rh, false);
+    bloomComposer.setSize(rw, rh, 1);
     camera.aspect = WIDTH / HEIGHT;
     camera.updateProjectionMatrix();
     wake(200);
@@ -1153,13 +1159,14 @@ export function mount(host, {
     } else if (camMode === 'wow') {
       const tankIdx = D.roles.findIndex((r, i) => i > 0 && r === 0 && poses[i] && !poses[i].stale);
       const fp = poses[tankIdx > 0 ? tankIdx : 1] || { x: 0, z: 16 };
-      targetX = (fp.x * 0.65 + bossPos.x * 0.35);
-      targetY = 2.4;
-      targetZ = (fp.z * 0.65 + bossPos.z * 0.35);
+      const bossH = st.skin?.getBossHeight?.() || 10;
+      targetX = (fp.x * 0.44 + bossPos.x * 0.56);
+      targetY = clamp(bossH * 0.42, 3.0, 5.4);
+      targetZ = (fp.z * 0.44 + bossPos.z * 0.56);
       if (!customCam) {
         camYaw = Math.atan2(fp.x - bossPos.x, fp.z - bossPos.z);
-        camPitch = 0.42;
-        camDist = 26;
+        camPitch = 0.21;
+        camDist = clamp(24 + bossH * 1.15, 27, 40);
       }
     } else {
       const desired = st.kind === '演示'
@@ -1255,6 +1262,7 @@ export function mount(host, {
     if (st.skin?.enabled) {
       st.skin.sync(dt, tMs, camera, {
         highQuality: quality === 0,
+        shadows: adaptiveQuality.shadows && quality === 0,
         cutDepth: camMode !== 'auto' ? camDist : 0,
         target: targetSpec,
         player: null,
@@ -1263,7 +1271,12 @@ export function mount(host, {
       });
     }
 
-    renderer.render(st.scene, camera);
+    const useBloom = Boolean(st.skin?.enabled && adaptiveQuality.bloom && quality === 0);
+    const renderStart = performance.now();
+    bloomComposer.render(st.scene, camera, { bloom: useBloom, bloomStrength: 0.34, exposure: 1.06 });
+    if (!exporting && !(media?.paused || media?.ended)) {
+      adaptiveQuality.sample(performance.now() - renderStart);
+    }
     const activeCast = st.art.cur?.(tMs, 0) || st.art.cur?.(tMs);
     const raidState = computeRaidFrameState(D, poses, tMs);
     drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime, resolved, bossAction, raidState);
@@ -1582,6 +1595,7 @@ export function mount(host, {
       syncStyleBtn(false);
       if (exporting) {
         renderer.setSize(WIDTH, HEIGHT, false);
+        bloomComposer.setSize(WIDTH, HEIGHT, 1);
         camera.aspect = WIDTH / HEIGHT;
         camera.updateProjectionMatrix();
       } else {
@@ -1630,6 +1644,7 @@ export function mount(host, {
       });
     }
     stages.clear();
+    bloomComposer.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
     root.remove();

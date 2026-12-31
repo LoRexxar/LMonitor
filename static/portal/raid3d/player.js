@@ -1243,7 +1243,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       loadTracks(trackResponse),
       boss.k === 78 ? import('./ultrax.js?v=live28') : null,
       !boss.cycles ? null : ultrax ? import('./ultrax-director.js?v=live29') : import('./encounter-director.js?v=live29'),
-      exporting ? null : import('./ptr/sandbox-host.js?v=4').catch(err => {
+      exporting ? null : import('./ptr/sandbox-host.js?v=5').catch(err => {
         console.warn('[raid3d] sandbox-host load failed:', err);
         return null;
       }),

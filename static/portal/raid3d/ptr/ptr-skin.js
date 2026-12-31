@@ -3,6 +3,7 @@ import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live30';
 import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
+import { createStudioEnvironment, createCosmicSkyDome } from './visual-fx.js?v=1';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -31,32 +32,97 @@ function modelKeyForLabel(cfg, index, label) {
   return cfg.defaultAdd || cfg.bossModel || Object.keys(cfg.models)[0];
 }
 
-function sceneLighting(scene, root, cfg) {
+function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform) {
   const originalFog = scene.fog;
   const originalSky = scene.background;
+  const originalEnv = scene.environment;
+  const originalEnvIntensity = scene.environmentIntensity;
+  const originalShadowEnabled = renderer.shadowMap.enabled;
+  const originalShadowType = renderer.shadowMap.type;
   const lights = scene.children.filter(o => o.isHemisphereLight || o.isDirectionalLight);
   const visible = lights.map(o => o.visible);
+
   const accent = new THREE.Color(cfg.rimColor || 0x7bc8ff);
   const haze = new THREE.Color(cfg.haze || 0x4c6880);
-  const sky = haze.clone().multiplyScalar(0.84);
-  const fog = new THREE.Fog(haze, 16, 150);
-  const ambient = new THREE.HemisphereLight(0xf2f5ff, 0xb7bdc7, 2.16);
-  ambient.groundColor.lerp(haze, 0.14);
-  const key = new THREE.DirectionalLight(0xfff3dc, 3.12);
-  key.position.set(-64, 120, 66);
-  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xc9e4ff), 0.72), 1.32);
-  rim.position.set(-42, 24, -48);
-  root.add(ambient, key, rim);
+  const deepSky = haze.clone().multiplyScalar(0.32).lerp(new THREE.Color(0x090616), 0.55);
+  const fog = new THREE.Fog(haze.clone().multiplyScalar(0.76), 44, 240);
+
+  // PMREM 虚拟棚拍环境贴图（IBL）：让金属铠甲、武器和泰坦金边拥有真实冷暖反光。
+  const studioEnv = createStudioEnvironment(renderer, cfg);
+  const skyDome = createCosmicSkyDome(bossKey, cfg, timeUniform);
+  root.add(skyDome.mesh);
+
+  // 高对比主辅光：降低环境光泛白，让暗部有纵深、亮部有立体高光。
+  const hemiSky = new THREE.Color(0xdce6ff).lerp(accent, 0.22);
+  const hemiGround = haze.clone().multiplyScalar(0.42).lerp(new THREE.Color(0x1f192b), 0.55);
+  const ambient = new THREE.HemisphereLight(hemiSky, hemiGround, 0.96);
+
+  const key = new THREE.DirectionalLight(0xfff1d8, 3.28);
+  key.position.set(-46, 86, 52);
+  key.castShadow = true;
+  key.shadow.mapSize.set(2048, 2048);
+  Object.assign(key.shadow.camera, { left: -46, right: 46, top: 46, bottom: -46, near: 10, far: 210 });
+  key.shadow.bias = -0.00055;
+  key.shadow.normalBias = 0.055;
+
+  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xc9e4ff), 0.45), 1.62);
+  rim.position.set(44, 26, -52);
+
+  // 场心环境氛围点光 + 首领施法爆发动态点光
+  const centerFill = new THREE.PointLight(accent, 52, 82, 1.55);
+  centerFill.position.set(0, 7.5, 0);
+  const spellLight = new THREE.PointLight(accent, 0, 56, 1.55);
+  spellLight.position.set(0, 6.0, 0);
+
+  root.add(ambient, key, key.target, rim, centerFill, spellLight);
+
+  let shadowsActive = true;
+  let spellIntensity = 0;
+
   return {
     enable(on) {
       lights.forEach((light, i) => { light.visible = !on && visible[i]; });
       scene.fog = on ? fog : originalFog;
-      scene.background = on ? sky : originalSky;
+      scene.background = on ? deepSky : originalSky;
+      scene.environment = on ? studioEnv.texture : originalEnv;
+      if ('environmentIntensity' in scene) {
+        scene.environmentIntensity = on ? 0.68 : (originalEnvIntensity ?? 1);
+      }
+      renderer.shadowMap.enabled = on ? shadowsActive : originalShadowEnabled;
+      renderer.shadowMap.type = on ? THREE.PCFSoftShadowMap : originalShadowType;
+      key.castShadow = on && shadowsActive;
     },
-    adjust(camera) {
+    setShadows(on) {
+      const next = Boolean(on);
+      if (next === shadowsActive) return;
+      shadowsActive = next;
+      renderer.shadowMap.enabled = next;
+      key.castShadow = next;
+      renderer.shadowMap.needsUpdate = true;
+    },
+    pulseSpell(active, impact, pos, dt) {
+      const target = impact ? 210 : active ? 135 : 0;
+      const rate = target > spellIntensity ? 12 : 5.5;
+      spellIntensity += (target - spellIntensity) * Math.min(1, dt * rate);
+      spellLight.intensity = spellIntensity;
+      if (pos) spellLight.position.set(pos.x, (pos.y || 0) + 5.8, pos.z);
+    },
+    adjust(camera, bossPos) {
       const height = Math.max(0, camera.position.y);
-      fog.near = 18 + height * 1.1;
-      fog.far = fog.near + 145 + height * 0.85;
+      fog.near = 44 + height * 1.25;
+      fog.far = fog.near + 215 + height * 1.05;
+      skyDome.sync(camera);
+      if (bossPos) {
+        key.target.position.set(bossPos.x * 0.45, 0, bossPos.z * 0.45);
+        key.position.set(bossPos.x * 0.45 - 46, 86, bossPos.z * 0.45 + 52);
+        key.target.updateMatrixWorld();
+      }
+    },
+    dispose() {
+      studioEnv.dispose();
+      skyDome.dispose();
+      renderer.shadowMap.enabled = originalShadowEnabled;
+      renderer.shadowMap.type = originalShadowType;
     },
   };
 }
@@ -2976,9 +3042,10 @@ export async function attachPtrReal3dSkin({
     if (o.material) {
       const texIndex = arenaGltf?.parser?.associations?.get(o.material.map)?.textures;
       o.material = o.material.clone();
-      o.material.color.set(cfg.stone || 0xdce4ee).lerp(neutral, 0.46);
-      o.material.roughness = 0.88;
-      o.material.metalness = 0.08;
+      o.material.color.set(cfg.stone || 0xdce4ee).lerp(neutral, 0.24);
+      o.material.roughness = 0.72;
+      o.material.metalness = 0.18;
+      o.material.envMapIntensity = 0.88;
       tuneMat(o.material);
       if (inlay && texIndex !== undefined) {
         if (texIndex === inlay.stone && o.material.map) inlayStoneTex = o.material.map;
@@ -2997,13 +3064,13 @@ export async function attachPtrReal3dSkin({
   skinRoot.add(boundaryOutline);
 
   const abyssFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(280, 48).rotateX(-Math.PI / 2),
+    new THREE.CircleGeometry(D.key === 2909 ? 115 : 280, 48).rotateX(-Math.PI / 2),
     cfg.pool ? poolMaterial(cfg.pool) : new THREE.MeshBasicMaterial({ color: cfg.abyssColor || 0x0e1824 })
   );
-  abyssFloor.position.y = cfg.pool ? -3.8 : -24;
+  abyssFloor.position.y = D.key === 2909 ? -18 : (cfg.pool ? -3.8 : -24);
   skinRoot.add(abyssFloor);
 
-  const lighting = sceneLighting(scene, skinRoot, cfg);
+  const lighting = sceneLighting(scene, skinRoot, renderer, D.key, cfg, vfxTime);
   const contacts = contactShadows(npcGroups.length + raiderEntries.length + 8);
   skinRoot.add(contacts.mesh);
 
@@ -3027,12 +3094,15 @@ export async function attachPtrReal3dSkin({
     model.position.y = -box.min.y * scale - sinkY;
     model.traverse(o => {
       if (!o.isMesh) return;
-      o.castShadow = false;
+      o.castShadow = true;
       o.receiveShadow = true;
       o.frustumCulled = false;
       if (o.material) {
+        o.material = o.material.clone();
+        if (typeof o.material.roughness === 'number') o.material.roughness = Math.min(o.material.roughness, 0.78);
+        if (typeof o.material.metalness === 'number') o.material.metalness = Math.max(o.material.metalness, 0.16);
+        if ('envMapIntensity' in o.material) o.material.envMapIntensity = 1.18;
         if (tintColor !== null && tintColor !== undefined) {
-          o.material = o.material.clone();
           o.material.emissive = new THREE.Color(tintColor);
           o.material.emissiveIntensity = tintIntensity;
         }
@@ -3062,16 +3132,21 @@ export async function attachPtrReal3dSkin({
         pick.timeScale = timeScale;
         return;
       }
-      const fadeDur = (name === 'Death' || force) ? 0.08 : 0.18;
-      if (curAct) curAct.fadeOut(fadeDur);
+      const fadeDur = (name === 'Death' || force) ? 0.08 : 0.20;
       pick.reset();
+      pick.enabled = true;
       pick.timeScale = timeScale;
-      pick.fadeIn(fadeDur).play();
       if (name === 'Death') {
         pick.setLoop(THREE.LoopOnce);
         pick.clampWhenFinished = true;
       } else {
         pick.setLoop(THREE.LoopRepeat);
+      }
+      pick.play();
+      if (curAct && curAct !== pick) {
+        curAct.crossFadeTo(pick, fadeDur, name !== 'Death');
+      } else {
+        pick.fadeIn(fadeDur);
       }
       curAct = pick;
       curName = name;
@@ -3246,7 +3321,8 @@ export async function attachPtrReal3dSkin({
     vfxTime.value = elapsedSec;
     mechVfx.syncColors();
     ambientMotes.update(realDt);
-    lighting.adjust(camera);
+    if (opts.shadows !== undefined) lighting.setShadows(opts.shadows);
+    lighting.adjust(camera, npcGroups[0]?.root?.visible ? npcGroups[0].root.position : null);
 
     if (camera.isPerspectiveCamera && (camera.near < 0.8 || camera.far < 600)) {
       camera.near = 0.8;
@@ -3384,6 +3460,7 @@ export async function attachPtrReal3dSkin({
       actor.mixer.update(animDt);
       if (g.index === 0) {
         bossCastAura.update(realDt, !isDead && isCasting, g.root.position.x, g.root.position.y, g.root.position.z, actor.ringRadius, actor.targetHeight);
+        lighting.pulseSpell(!isDead && isCasting, !isDead && isImpact, g.root.position, realDt);
       }
     }
 
@@ -3606,11 +3683,19 @@ export async function attachPtrReal3dSkin({
     return clamp((mdef?.h || (index === 0 ? 12 : 4)) * 0.34, 1.5, 5.4);
   }
 
+  function getBossHeight() {
+    const actor = npcAssignment.get(0);
+    if (actor) return actor.targetHeight;
+    const mdef = cfg.models[cfg.bossModel] || Object.values(cfg.models)[0];
+    return mdef?.h || 10;
+  }
+
   function dispose() {
     if (disposed) return;
     disposed = true;
     enabled = false;
     lighting.enable(false);
+    lighting.dispose();
     contacts.mesh.dispose();
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;
@@ -3642,6 +3727,7 @@ export async function attachPtrReal3dSkin({
     sync,
     pickUnit,
     getNpcRadius,
+    getBossHeight,
     dispose,
   };
 }

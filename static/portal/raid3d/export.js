@@ -55,7 +55,7 @@ export async function exportMovie({
       addEventListener() {}, removeEventListener() {},
     };
     if (ptr) {
-      const { mount: mountPtr } = await import('./ptr/viewer.js?v=25');
+      const { mount: mountPtr } = await import('./ptr/viewer.js?v=26');
       signal.throwIfAborted();
       player = mountPtr(document.createElement('div'), {
         boss, journalDifficulty, media, initialMode: mode, initialChapter: 0,

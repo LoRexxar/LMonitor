@@ -696,7 +696,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js?v=9', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=10', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {
@@ -936,7 +936,7 @@
           import(sceneModule('models.js?v=live30')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=25'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=26'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -1419,7 +1419,7 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live29', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live30', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const variant = activeVariant();
       const blob = await exportMovie({
