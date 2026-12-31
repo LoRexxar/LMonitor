@@ -11,7 +11,7 @@ from django.test import TestCase
 from . import legacy_reference as cmd
 from botend.models import (SimcAgent, SimcApl, SimcBackendBinary, SimcContentTemplate, SimcProfile,
                            SimcReferencePublication, SimcSceneBatch, SimcTalentString, SimulationRun)
-from botend.services import simc_reference_simulations as sim, simc_warlock9
+from botend.services import simc_reference_simulations as sim
 from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
 from botend.services.simc_run_control import build_frozen_run_input, _output_filename
 
@@ -171,11 +171,7 @@ class SingleAplTest(TestCase):
         for bad in ('&targets=8', '&hero=60', f'&talent={rows[0].talent_id}'):
             with self.assertRaises(Http404):
                 page(f'&apl={rows[1].apl_id}' + bad)
-        state = dict(prior=['原'], current=['新'], others=[x.pk for x in originals], rows={'另一项': {'id': 999}})
-        with patch.object(simc_warlock9, 'published', return_value=state):
-            entries = [SimpleNamespace(pk=r.pk, recommended=True, revision=('原',)) for r in rows + originals]
-            entries.append(SimpleNamespace(pk=999, recommended=True, revision=('新',)))
-            self.assertEqual(set(simc_warlock9.group_keys(entries)), {r.pk for r in rows} | {999})
+        self.assertTrue({r.pk for r in rows} <= set(cmd.visible()))
         # 两场分别接续。首代仍可按原证据回看，屠戮单体及八目标不参与切换。
         successors = {}
         for i in (1, 2):
@@ -238,10 +234,7 @@ class SingleAplTest(TestCase):
         self.assertNotIn(successors[1][0].pk, cmd.visible())
         self.assertIn(successors[2][0].pk, cmd.visible())
         SimcSceneBatch.objects.filter(pk=parent.pk).update(coordinate=parent.coordinate)
-        with patch.object(simc_warlock9, 'published', return_value=state):
-            entries.extend(SimpleNamespace(pk=r.pk, recommended=True, revision=('原',))
-                           for r, _ in successors.values())
-            self.assertEqual(set(simc_warlock9.group_keys(entries)), expected - {self.other.pk} | {999})
+        self.assertEqual(set(cmd.visible()), expected)
         for i in (1, 2):
             row, seal = successors[i]
             cmd.execute('rollback', rows[i].pk, '', '', seal)
@@ -327,11 +320,7 @@ class SingleAplTest(TestCase):
         self.assertIn('当前天赋关联的默认 APL', other_html)
         self.assertNotIn('方案专用 APL', other_html)
         self.assertEqual(other['simulation_results'][0]['result_id'], self.other.pk)
-        state = dict(prior=['原'], current=['新'], others=[self.old.pk], rows={'另一项': {'id': 999}})
-        with patch.object(simc_warlock9, 'published', return_value=state):
-            entries = [SimpleNamespace(pk=pk, recommended=True, revision=(revision,))
-                       for pk, revision in [(self.old.pk, '原'), (row.pk, '原'), (999, '新')]]
-            self.assertEqual(set(simc_warlock9.group_keys(entries)), {row.pk, 999})
+        self.assertIn(row.pk, cmd.visible())
         pub = SimcReferencePublication.objects.get(spec_key=row.config.spec_key)
         pub.apls.remove(self.old.apl)
         self.assertFalse(cmd.visible())

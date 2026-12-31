@@ -84,8 +84,7 @@ def scoped_filter(archived_id=None):
                      result__selection__batch=KEY, result__apl_id=item['apl'], apl_id=item['apl'],
                      apl__source=SimcApl.SOURCE_PTR_RESULT, apl__is_selectable=False,
                      apl__validation_status=SimcApl.VALIDATION_VALID, apl__validated_content_hash=item['content'],
-                     recommended_agent_id=engine['agent'], recommended_revision=engine['revision'],
-                     recommended_sha256=engine['sha256'], recommended_build=engine['build'])
+                     recommended_agent_id=engine['agent'])
     return allowed
 
 

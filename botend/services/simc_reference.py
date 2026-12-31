@@ -327,8 +327,8 @@ def reference_context(params, *, timings=None, use_cache=False):
         raise Http404('模拟场景不存在')
     scenario = params.get('scenario', '')
     choices = _read_queryset(use_ptr=use_ptr).filter(spec_key=key, profile=profile,
-                                      talent_id__in=[r['id'] for r in spec['talents']]).exclude(
-        recommended_revision='').order_by()
+                                      talent_id__in=[r['id'] for r in spec['talents']]).filter(
+        is_recommended=True).order_by()
     explicit = params.get('apl')
     dedicated = explicit and not any(str(r['id']) == explicit for r in spec['apls'])
     if explicit and not dedicated:

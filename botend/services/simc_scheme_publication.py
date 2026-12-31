@@ -57,10 +57,13 @@ def frozen_for(trial):
     frozen['resources']['apl'] = [row.apl_id, digest(tasks._build_apl_payload(row.apl, row.talent))]
     require(frozen == row.snapshot and row.signature == signature(row, version, trial.baseline_id,
             trial.generation, trial.request_key, trial.input_hash), '试跑冻结输入或绑定已变化')
-    from . import simc_enhancement125 as special
     engine = row.selection['identity']
-    if engine.get('variant') or engine.get('sha256') == special.v.BINARY:
-        special.check_trial(trial)
+    options = row.task.mode_params or {}
+    if not trial.published and 'dw_fit' in engine:
+        from .simc_enhancement125 import matches_scope
+        require(type(engine['dw_fit']) is bool and matches_scope(frozen, row.talent), '拟合参数与原场景不一致')
+    require(options.get('dw_fit') is engine.get('dw_fit') and ('dw_fit' in options) == ('dw_fit' in engine),
+            '任务拟合选项与预演不一致')
     return frozen
 
 
@@ -69,13 +72,12 @@ def receipt(trial):
     frozen = frozen_for(trial)
     measured = evidence(row, row.selection['identity'], frozen)
     run = row.task.simulation_runs.get(pk=measured[1])
-    if row.selection['identity'].get('variant'):
-        from .simc_enhancement125 import v, comparable
-        from .simc_warlock9 import published
-        require(comparable(row.selection['identity'], published()), '原引擎可比组凭据不符，未切换')
-        require(run.lease_agent.host_identifier == v.HOST and run.lease_token_hash
-                and run.artifacts.filter(pk=measured[3], file_path__startswith='simc_agent_results/').exists(),
-                '专用节点登记或租约报告不符')
+    engine = row.selection['identity']
+    if 'dw_fit' in engine:
+        require(run.resource_manifest.get('dw_fit') is engine['dw_fit'], '实际拟合参数与预演不一致')
+    if 'dw_fit' in engine or engine.get('variant'):
+        require(run.lease_token_hash and run.artifacts.filter(pk=measured[3],
+                file_path__startswith='simc_agent_results/').exists(), '缺少租约报告')
     require(content_hash(composed(row.task, run=run)) == trial.input_hash, '执行与预验输入不一致')
     return dict(seal=release.seal(row), measured=measured)
 

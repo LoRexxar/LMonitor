@@ -58,7 +58,7 @@
 </section>
 {% if plan %}
 <section><h2>确认本场试跑</h2>
-{% if plan.engine.variant %}<p>风暴使者专用 · 被动 4 秒，频率估算 3/125，非官方概率 · {{ plan.engine.sha256|slice:":12" }}</p>{% endif %}
+{% if 'dw_fit' in plan.engine %}<p>毁灭之风 · {% if plan.engine.dw_fit %}被动 4 秒，按日志拟合 3/125，生效期间命中不续时{% else %}上游默认频率与续时规则{% endif %} · {{ plan.engine.sha256|slice:":12" }}</p>{% endif %}
 <p>{{ plan.profile.name }} · {{ plan.talent.name }} · 授权来源 {{ plan.apl.name }} · 节点 {{ plan.engine.agent }} · {{ plan.engine.build }} / {{ plan.engine.revision|slice:":10" }}</p>
 {% with options=plan.inputs.simulation_params %}
 <p>{{ options.desired_targets }} 目标 · {{ options.max_time }} 秒 · {{ options.iterations }} 次 · {{ options.fight_style }} · {% if options.vary_combat_length %}时长浮动 {{ options.vary_combat_length }}{% else %}固定时长{% endif %}</p>
@@ -86,9 +86,9 @@
 {% for a in apls %}<option value="{{ a.pk }}"{% if fields.apl|stringformat:"s" == a.pk|stringformat:"s" %} selected{% endif %}>{{ a.name }} #{{ a.pk }}</option>{% endfor %}</select></label>
 </div>
 <div class="sch-line">
-{% if has_special or fields.channel %}<label>执行引擎
-<select name="channel"><option value="">默认节点</option>
-<option value="enhancement125"{% if fields.channel == 'enhancement125' %} selected{% endif %}>风暴使者专用 · 被动 4 秒 · 频率估算 3/125</option></select></label>{% endif %}
+{% if has_special %}<label>毁灭之风被动触发（4 秒）
+<select name="dw_fit"><option value="0"{% if fields.dw_fit == '0' %} selected{% endif %}>上游默认频率与续时规则</option>
+<option value="1"{% if fields.dw_fit == '1' %} selected{% endif %}>按日志拟合 3/125，生效期间命中不续时（非官方概率）</option></select></label>{% endif %}
 <label><input name="mode" type="radio" value="library"{% if fields.mode == 'library' %} checked{% endif %}> 直接使用所选天赋对应的循环</label>
 <label><input name="mode" type="radio" value="edit"{% if fields.mode == 'edit' %} checked{% endif %}> 使用下方正文</label>
 <button name="action" value="load" formnovalidate>用授权循环替换正文</button>
@@ -103,6 +103,7 @@
 <section>
 <div class="sch-line"><strong>第 {{ t.version.number }} 版 · 试跑 {{ t.pk }}</strong>
 {% if slot.current_id == r.pk %}<b>当前采用</b>{% elif t.published %}曾采用{% elif t.declined %}已保留原版{% elif t.stale %}基线已变化，请重新试跑{% else %}{{ r.get_status_display }}{% endif %}
+{% if 'dw_fit' in r.selection.identity %}<small>普通节点 · {% if r.selection.identity.dw_fit %}拟合开启{% else %}拟合关闭{% endif %} · {{ r.selection.identity.patch|slice:":12" }}</small>{% elif r.selection.identity.variant == 'enhancement125' %}<small>历史专用节点 · 拟合开启</small>{% endif %}
 <small>{{ t.created|date:"Y-m-d H:i" }}</small></div>
 {% if r.dps %}<div class="sch-line"><b>{{ r.dps|floatformat:"1g" }} DPS{% if t.error != None %} ± {{ t.error|floatformat:1 }}{% endif %}</b>
 {% if t.comparison %}<span>基线 {{ t.baseline.dps|floatformat:1 }} · {% if t.delta > 0 %}+{% endif %}{{ t.delta|floatformat:1 }}（{{ t.rate|floatformat:2 }}%） · {{ t.comparison }}</span>{% endif %}

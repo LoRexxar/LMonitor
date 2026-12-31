@@ -152,6 +152,14 @@ def _native_patch_binding(revision: str | None) -> tuple[bytes, bool]:
         adapted = replacement_path.read_bytes().replace(b'\r\n', b'\n')
         if not adapted.strip() or hashlib.sha256(adapted).hexdigest() != binding['replacement_sha256']:
             raise APIError('SimC native patch replacement hash mismatch')
+        if revision == '5ed15ac26a4bc46af5a8047d27c13142d4461f63':
+            from simc_patches.variants.enhancement125 import variant
+            suffix = path.parent / 'variants' / 'enhancement125' / 'default.patch'
+            if suffix.is_symlink() or not suffix.is_file():
+                raise APIError('missing managed 71601 patch')
+            adapted += suffix.read_bytes().replace(b'\r\n', b'\n')
+            if hashlib.sha256(adapted).hexdigest() != variant.DEFAULT_PATCH:
+                raise APIError('71601 native patch digest mismatch')
         return adapted, True
     except ValueError as exc:
         raise APIError('invalid SimC native patch manifest JSON') from exc
@@ -362,6 +370,50 @@ def _scene_hash(binary):
         for chunk in iter(lambda: handle.read(1024 * 1024), b''):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _probe_dw(binary, build=None):
+    from simc_patches.variants.enhancement125 import variant
+    for flag in (0, 1):
+        try:
+            check = subprocess.run([str(binary), 'ptr=1', 'strict_parsing=1', 'item_db_source=local',
+                'iterations=1', 'max_time=1', 'threads=1', 'shaman=Probe', 'spec=enhancement', 'level=90',
+                f'{variant.OPTION}={flag}', 'actions=/auto_attack'], capture_output=True,
+                timeout=15, stdin=subprocess.DEVNULL)
+        except (subprocess.TimeoutExpired, OSError):
+            return False
+        if check.returncode or ((build or variant.BUILD) + ' PTR').encode() not in check.stdout:
+            return False
+    return True
+
+
+def _activate_pair(target, temporary, metadata):
+    """先备妥同代文件。标记替换失败时旧标记仍在，用备份副本恢复程序。"""
+    marker = Path(str(target) + '.lmonitor-build.json')
+    if marker.is_symlink() or (marker.exists() and not marker.is_file()):
+        raise APIError('unsafe SimC build marker')
+    stage = marker.with_name(f'.{marker.name}.{uuid.uuid4().hex}')
+    stage.write_text(json.dumps(metadata), encoding='utf-8')
+    if not _is_windows():
+        os.chmod(stage, 0o600)
+    backup = None
+    if target.exists():
+        backup = Path(tempfile.mkdtemp(prefix=f'.{target.name}.previous-', dir=target.parent))
+        shutil.copy2(target, backup / target.name)
+        if marker.exists():
+            shutil.copy2(marker, backup / marker.name)
+        logging.getLogger(LOGGER_NAME).info('SimC previous build: %s', backup)
+    os.replace(temporary, target)
+    try:
+        os.replace(stage, marker)
+    except OSError:
+        if backup:
+            restore = backup / 'restore'
+            shutil.copy2(backup / target.name, restore)
+            os.replace(restore, target)
+        else:
+            os.replace(target, temporary)
+        raise
 
 
 def _scene_probe(binary, ptr):
@@ -1107,6 +1159,9 @@ class SimcAgentConsumer:
                             if probe and marker_revision.startswith(probe[1]) and (
                                     len(probe[1]) == 40 or marker_digest == digest):
                                 self._scene_caps['ptr_dbc_build' if ptr else 'dbc_build'] = probe[0]
+                        if ('ptr_dbc_build' in self._scene_caps and marker_digest == digest
+                                and _probe_dw(binary, self._scene_caps['ptr_dbc_build'])):
+                            self._scene_caps['dw_fit'] = True
                         if self._scene_caps and _scene_file(binary) == before and _scene_hash(binary) == digest:
                             self._scene_caps.update(binary_sha256=digest, binary_revision=marker_revision,
                                                     binary_identity_status='ok')
@@ -1316,23 +1371,19 @@ class SimcAgentConsumer:
                     os.fsync(output.fileno())
                 if not _is_windows():
                     os.chmod(temporary, 0o755)
-                os.replace(temporary, target)
+                if revision == '5ed15ac26a4bc46af5a8047d27c13142d4461f63' and not _probe_dw(candidate):
+                    raise APIError('compiled SimC binary failed PTR Doom Winds option probe')
+                _activate_pair(target, temporary, {
+                    'revision': revision,
+                    'html_locale_patch_version': SIMC_HTML_LOCALE_PATCH_VERSION,
+                    'native_patchset_sha256': built_native_digest,
+                    'binary_sha256': binary_digest.hexdigest(),
+                })
             finally:
                 try:
                     os.unlink(temporary)
                 except FileNotFoundError:
                     pass
-        marker = Path(str(target) + '.lmonitor-build.json')
-        marker_tmp = marker.with_name(f'.{marker.name}.{uuid.uuid4().hex}')
-        marker_tmp.write_text(json.dumps({
-            'revision': revision,
-            'html_locale_patch_version': SIMC_HTML_LOCALE_PATCH_VERSION,
-            'native_patchset_sha256': built_native_digest,
-            'binary_sha256': binary_digest.hexdigest(),
-        }), encoding='utf-8')
-        if not _is_windows():
-            os.chmod(marker_tmp, 0o600)
-        os.replace(marker_tmp, marker)
         self.logger.info('SimC revision %s compiled and activated', revision)
         return True
 

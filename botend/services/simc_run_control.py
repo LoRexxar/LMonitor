@@ -218,6 +218,14 @@ def build_frozen_run_input(task, run, output_filename=None, *, enrich_hero=True,
         if not strict_lines:
             code = 'strict_parsing=1\n' + code
         manifest['scene_strict'] = True
+    options = getattr(task, 'mode_params', None) or {}
+    if 'dw_fit' in options:
+        from . import simc_enhancement125 as special
+        if not (task.is_benchmark_task and task.mode == 'normal' and manifest.get('scene_strict')
+                and request['use_ptr'] and f'{composer_class}_{composer_spec}' == special.SPEC):
+            raise ValueError('毁灭之风选项仅限已核场景')
+        code = special.bind_option(code, options['dw_fit'])
+        manifest['dw_fit'] = options['dw_fit']
     if enrich_hero:
         manifest = _enrich_frozen_manifest(resolved, code, manifest)
     return code, manifest
@@ -573,10 +581,12 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                             status='failed', error_detail=task.error_detail, completed_at=now)
                         return None
                     raise _ConditionalIncompatible('该场景批次已限定执行节点及二进制版本')
-        if reserved:
+        fitted = bool(task and 'dw_fit' in (task.mode_params or {}))
+        if reserved or fitted:
             from . import simc_enhancement125 as special
             from .simc_scheme_publication import frozen_for
-            trial = special.SchemeTrial.objects.filter(result__task=task, published=False, declined=False).first()
+            from botend.models import SchemeTrial
+            trial = SchemeTrial.objects.filter(result__task=task, published=False, declined=False).first()
             if not trial or not selection or not scene_claim or selection.get('batch') != 'reference-scheme':
                 return None
         elif ((agent.capabilities or {}).get('scene_binary') or {}).get('binary_sha256') == enhancement.BINARY:
@@ -623,7 +633,7 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
 
         token = secrets.token_urlsafe(32)
         try:
-            if reserved:
+            if reserved or fitted:
                 frozen_for(trial)
             resolved = resolve_task(task)
             try:
@@ -637,7 +647,7 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
                 _locked_runs=locked_runs,
                 scene_strict=bool(selection and selection.get('source', {}).get('agent_probe')),
             )
-            if reserved:
+            if reserved or fitted:
                 from .simc_5ed import check_reference8_input
                 check_reference8_input(code, special.SPEC, single=task.simulation_params['desired_targets'] == 1)
             if selection and selection.get('batch') == 'reference-71601-5ed15ac-bloodlust8':
@@ -713,6 +723,8 @@ def _claim_task(task_id, discovered_agent, authorization, instance_id):
             raise AgentAPIError('Run is no longer claimable', 409)
         if not _task_scope_allows(agent.task_scope, task.is_benchmark_task):
             raise AgentAPIError('Agent task scope changed during claim', 409)
+        if fitted and (agent.host_identifier == enhancement.HOST or not matches_agent(agent, pinned)):
+            raise AgentAPIError('普通节点在领取过程中发生变化', 409)
         if reserved and (agent.host_identifier != enhancement.HOST
                          or agent.task_scope != SimcAgent.TASK_SCOPE_BENCHMARK_ONLY
                          or not matches_agent(agent, pinned)):

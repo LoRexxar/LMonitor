@@ -66,8 +66,7 @@ def local_filter():
                      result__dps=item['dps'], result__selection__winner=True, result__selection__batch=KEY,
                      result__selection__source__original=int(old), config__use_ptr=True,
                      result__task__execution_owner='local', recommended_agent__isnull=True,
-                     recommended_revision=engine['revision'], recommended_sha256=engine['sha256'],
-                     recommended_build=engine['build'], talent_id=talent, profile_id=profile,
+                     talent_id=talent, profile_id=profile,
                      scenario_id=scenario, apl_id=apl,
                      result__task__pk__in=SimulationRun.objects.filter(
                          pk=item['run'], lease_agent__isnull=True, status='completed', input_hash=item['input'],
@@ -76,30 +75,3 @@ def local_filter():
                          artifacts__content_hash=item['html'], artifacts__task_id=item['task'],
                          artifacts__artifact_type='html_report').order_by().values('task_id'))
     return allowed
-
-
-def group_keys(rows):
-    # 不覆盖真实二进制身份。仅按切换事务封存的同一批 144+8 个报告分组。
-    from . import simc_enhancement125 as special
-    if len({r.revision for r in rows if r.recommended}) < 2 and not any(
-            r.recommended and r.revision[1] == special.v.BINARY for r in rows):
-        return {}
-    state = published()
-    if not state:
-        return {}
-    new = {r['id'] for r in state['rows'].values()}
-    prior = set(state['others'])
-    from .simc_single_apl import active
-    for item in active():
-        if item['old'] in prior:
-            prior.remove(item['old'])
-            prior.add(item['new'])
-    from botend.models import SchemeTrial
-    for old, current in SchemeTrial.objects.filter(imported=True, result_id__in=prior | new).values_list(
-            'result_id', 'version__slot__current_id'):
-        if current:
-            (prior if old in prior else new).add(current)
-    identities = {tuple(state['prior']): prior, tuple(state['current']): new}
-    keys = {r.pk: KEY for r in rows if r.recommended and r.pk in identities.get(r.revision, ())}
-    keys.update(dict.fromkeys(special.approved(rows, state), KEY))
-    return keys

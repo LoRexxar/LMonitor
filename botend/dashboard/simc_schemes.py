@@ -54,11 +54,8 @@ def compare(trial, errors=None):
             changed.append(label)
     if base.snapshot['simulation_params'] != row.snapshot['simulation_params']:
         changed.append('战斗条件')
-    for key in ('revision', 'sha256', 'build', 'patch', 'ptr'):
-        left, right = [((r.selection or {}).get('identity') or {}).get(key) for r in (base, row)]
-        if left != right or (not left and key in ('revision', 'sha256', 'build')):
-            changed.append('引擎或游戏版本')
-            break
+    if base.config.use_ptr != row.config.use_ptr:
+        changed.append('分服')
     trial.comparison = '、'.join(changed) + '不同或未知，仅供参考' if changed else '同条件'
     margin = errors.get(base.task_id)
     if not changed and margin is not None and trial.error is not None:
@@ -100,12 +97,16 @@ def editor(slot, post, reuse):
     initial = initial or (slot.current.scheme_trial if slot.current_id else None)
     data = dict(mode='library')
     if initial:
+        engine = (initial.result.selection or {}).get('identity') or {}
         data = dict(profile=initial.result.profile_id, talent=initial.result.talent_id,
                     apl=initial.version.source_apl_id, content=initial.version.content, mode='edit',
-                    channel=((initial.result.selection or {}).get('identity') or {}).get('variant', ''))
+                    dw_fit='1' if engine.get('dw_fit', engine.get('variant') == service.special.KEY) else '0')
     if post.get('action') in ('preview', 'submit', 'load'):
-        data = {k: post.get(k, '') for k in ('profile', 'talent', 'apl', 'content', 'note', 'mode', 'channel')}
-    return dict(slot=slot, has_special=service.special.eligible(slot), missing_hero=initial and not service.hero(initial.result.talent), profiles=profiles, talents=talents, apls=apls, trials=trials, fields=data,
+        data = {k: post.get(k, '') for k in ('profile', 'talent', 'apl', 'content', 'note', 'mode', 'dw_fit')}
+    has_special = service.special.eligible(slot)
+    if not has_special:
+        data.pop('dw_fit', None)
+    return dict(slot=slot, has_special=has_special, missing_hero=initial and not service.hero(initial.result.talent), profiles=profiles, talents=talents, apls=apls, trials=trials, fields=data,
                 params=slot.scene.simulation_params, events=events,
                 pending=any(t.result.status in ('submitted', 'preparing', 'queued') for t in trials))
 

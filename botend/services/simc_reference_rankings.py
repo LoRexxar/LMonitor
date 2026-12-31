@@ -131,13 +131,13 @@ def _authorized_entries(*, archived_id=None, use_ptr=None, archived_single=False
     if archived_id is None:
         from .simc_scheme_publication import managed_filter
         allowed |= managed_filter()
-    verified_run = Q(Exists(verified))
+    ordinary = (Q(result__selection__isnull=True) | Q(result__selection__legacy=True)) & Q(recommended_agent__isnull=True)
+    verified_run = Q(Exists(verified), recommended_agent__isnull=False)
     if use_ptr is not False:
         verified_run |= local_filter()
     return SimcReferenceRankingEntry.objects.filter(
-        Q(recommended_revision='') | (
+        ordinary | (
             Q(result__task__current_status=2, result__task__is_active=True)
-            & ~Q(recommended_sha256='') & ~Q(recommended_build='')
             & verified_run & ~Exists(runs[1:])),
         allowed,
         (Q(config__use_ptr=True) & ptr_code & ptr_apl) | (Q(config__use_ptr=False) & ~ptr_code & ~ptr_apl),
@@ -157,12 +157,14 @@ def _authorized_entries(*, archived_id=None, use_ptr=None, archived_single=False
         apl__is_active=True,
         apl__owner_user_id__isnull=True, apl__is_system=True,
         result__status='completed', result__dps__gt=0,
+    ).annotate(
+        is_recommended=Case(When(ordinary, then=Value(False)), default=Value(True)),
     ).select_related('config', 'scenario', 'profile', 'talent', 'apl', 'result').only(
         'id', 'comparison_key', 'talent_display_name', 'config_id', 'scenario_id', 'profile_id', 'talent_id', 'apl_id', 'result_id',
         'config__id', 'config__spec_key', 'config__use_ptr', 'config__settings_id',
         'scenario__id', 'scenario__settings_id', 'scenario__name', 'scenario__simulation_params',
         'profile__id', 'profile__name', 'talent__id', 'talent__name', 'talent__is_system', 'talent__system_key', 'talent__talent', 'talent__hero_talent_names', 'apl__id', 'apl__name', 'apl__source',
-        'result__id', 'result__signature', 'result__dps', 'recommended_revision', 'recommended_sha256', 'recommended_build',
+        'result__id', 'result__signature', 'result__dps',
     )
 
 
@@ -185,7 +187,7 @@ def _project(entry, params):
     projected = title(entry.config.spec_key, talent.talent,
                       talent.hero_talent_names, talent.system_key, talent.name)
     return SimpleNamespace(
-        recommended=bool(entry.recommended_revision), revision=(entry.recommended_revision, entry.recommended_sha256, entry.recommended_build),
+        recommended=entry.is_recommended,
         pk=entry.result_id, has_report=getattr(entry, 'has_report', None), signature=entry.result.signature, dps=entry.result.dps,
         config_id=entry.config_id, config=entry.config,
         profile_id=entry.profile_id, profile=entry.profile,
@@ -222,12 +224,12 @@ def _current_cohorts(config, *, positions_only=False):
         rows = entries.values_list(
             'comparison_key', 'result_id', 'result__signature', 'result__dps',
             'config_id', 'config__spec_key', 'profile_id', 'talent_id', 'apl_id', 'talent__hero_talent_names',
-            'recommended_revision', 'recommended_sha256', 'recommended_build',
+            'is_recommended',
         )
-        for key, pk, signature, dps, config_id, spec_key, profile_id, talent_id, apl_id, heroes, revision, digest, build in rows.iterator(chunk_size=1000):
+        for key, pk, signature, dps, config_id, spec_key, profile_id, talent_id, apl_id, heroes, recommended in rows.iterator(chunk_size=1000):
             if math.isfinite(dps):
                 cohorts[key].append(SimpleNamespace(
-                    pk=pk, signature=signature, dps=dps, recommended=bool(revision), revision=(revision, digest, build),
+                    pk=pk, signature=signature, dps=dps, recommended=recommended,
                     config_id=config_id, config=SimpleNamespace(spec_key=spec_key),
                     profile_id=profile_id, talent_id=talent_id, apl_id=apl_id, hero=_ranking_hero(heroes),
                 ))
@@ -235,29 +237,7 @@ def _current_cohorts(config, *, positions_only=False):
         for entry in entries:
             if math.isfinite(entry.result.dps):
                 cohorts[entry.comparison_key].append(_project(entry, scenes[entry.comparison_key][0]))
-    return [group for key in keys for group in _comparable_groups(cohorts[key])]
-
-
-def _comparable_groups(rows):
-    # 未择优的公开组合留在同场景榜，已知二进制不同的优胜分别比较。
-    original = []
-    from .simc_warlock9 import group_keys
-    from simc_patches.variants.enhancement125 import variant
-    approved = group_keys(rows)
-    engines = defaultdict(list)
-    for row in rows:
-        if row.recommended:
-            if row.revision[1] == variant.BINARY:
-                if row.pk not in approved:
-                    continue
-                row.frequency_estimate = True
-            engines[approved.get(row.pk, row.revision)].append(row)
-        else:
-            original.append(row)
-    if not engines:
-        return [original] if original else []
-    # 兼容旧签名，默认摘要与反向查找均优先最近的可比组。
-    return [original + group for group in sorted(engines.values(), key=lambda g: max(r.pk for r in g))]
+    return [cohorts[key] for key in keys if cohorts[key]]
 
 
 def _hero_winners(rows):
@@ -309,7 +289,7 @@ def current_rankings(config):
     return _cohort_rankings(_current_cohorts(config, positions_only=True))
 
 
-def _scenario_conditions(params, build=''):
+def _scenario_conditions(params):
     """按已核验的场景展示，职业默认增益随参榜职业变化。"""
     from botend.services.simc_composer import SIMC_RAID_BUFF_VALUES
 
@@ -322,17 +302,14 @@ def _scenario_conditions(params, build=''):
         buffs = '部分团队增益及职业默认增益' if selected else '仅职业默认增益'
     else:
         buffs = '部分团队增益' if selected else '无团队增益'
-    if build:
-        buffs += ' · 模拟构建 ' + build
     if params['fight_style'] == 'Patchwerk':
         return ('固定时长站桩' if not params['vary_combat_length'] else '站桩') + ' · ' + buffs
     return buffs
 
 
 def _issue_scope(row):
-    revision, digest, build = getattr(row, 'revision', ('', '', ''))
     return [row.pk, row.config.spec_key, row.config.use_ptr, row.hero,
-            row.snapshot['simulation_params']['desired_targets'], build, revision, digest]
+            row.snapshot['simulation_params']['desired_targets']]
 
 
 def configuration_results(config, profile_id, talent_id, apl_id):
@@ -347,19 +324,18 @@ def configuration_results(config, profile_id, talent_id, apl_id):
                 continue
             scene = row.current_scenario
             params = row.snapshot['simulation_params']
-            results[row.pk] = dict(params, frequency_estimate=getattr(row, 'frequency_estimate', False), issue_scope=_issue_scope(row), result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
+            results[row.pk] = dict(params, issue_scope=_issue_scope(row), result_id=row.pk, dps=row.dps, ranking=rankings[(row.config_id, row.signature)],
                 config_id=row.config_id, signature=row.signature, scenario_id=scene.pk,
                 spec_key=config.spec_key, profile_id=profile_id, talent_id=talent_id, apl_id=apl_id,
                 ranking_role=ranking_spec_metadata(config.spec_key)['role'],
-                scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params, row.revision[2]),
+                scenario_name=scene.name, name=scene.name, scenario_conditions=_scenario_conditions(params),
                 targets=params['desired_targets'], duration=params['max_time'])
     return list(results.values())
 
 
 def _talent_link(row):
-    from .simc_5ed import REV
     if not row.recommended or not row.hero or (
-            row.revision[0] == REV and row.config.use_ptr and ranking_spec_metadata(row.config.spec_key)['role'] == 'tank'):
+            row.config.use_ptr and ranking_spec_metadata(row.config.spec_key)['role'] == 'tank'):
         return {'talent': row.talent_id}
     hero = next(sid for sid, name in HERO_SUBTREE_ID_TO_NAME.items() if hero_subtree_name_zh(name) == row.hero)
     return {'hero': hero, 'targets': row.snapshot['simulation_params']['desired_targets']}
@@ -436,7 +412,7 @@ def _ranked_entries(rows, anchor_pk=None):
             apl_name = scheme_apl_name(row.hero, targets, row.scheme_number)
             labels['apl'] = f'v{row.scheme_number}'
         entries.append({
-            'result_id': row.pk, 'issue_scope': _issue_scope(row), 'frequency_estimate': getattr(row, 'frequency_estimate', False),
+            'result_id': row.pk, 'issue_scope': _issue_scope(row),
             'rank': positions[row.pk], **metadata, 'hero': row.hero,
             'class_key': row.config.spec_key.partition('_')[0],
             'labels': labels, 'apl_original': row.apl.name,
@@ -491,7 +467,7 @@ def leaderboard(config, signature, scope):
                 scene_signatures.setdefault(row.current_scenario.pk, row.signature)
         return {'entries': entries, 'scope_label': '全职业' if scope == 'overall' else '本专精',
                 'hero_winners_only': scope == 'overall',
-                'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params'], anchor.revision[2]),
+                'scenario_conditions': _scenario_conditions(anchor.snapshot['simulation_params']),
                 'targets': anchor.snapshot['simulation_params']['desired_targets'],
                 'duration': anchor.snapshot['simulation_params']['max_time'], 'iterations': anchor.snapshot['simulation_params']['iterations'],
                 'scenario_id': anchor.current_scenario.pk, 'scenario_name': anchor.current_scenario.name,
@@ -532,8 +508,7 @@ def _scene_rows(selected, scene):
         When(Q(result__selection__isnull=True) | Q(result__selection__winner=True) | Q(result__scheme_trial__published=True), then=Exists(reports)),
         default=False,
     )) if math.isfinite(entry.result.dps)]
-    groups = _comparable_groups(rows)
-    return params, groups[-1] if groups else []
+    return params, rows
 
 
 def portal_ranking_url(use_ptr, scenario=None, spec=None, scope='overall', highlight=None):
@@ -557,8 +532,7 @@ def _scene_ranking_snapshot(settings, scene):
     if cohort is None:
         return None
     params, rows = cohort
-    build = next((r.revision[2] for r in rows if r.recommended), '')
-    conditions = _scenario_conditions(params, build)
+    conditions = _scenario_conditions(params)
     overall_rows = _hero_winners(rows)
     overall_sorted = sorted(overall_rows, key=lambda item: (-item.dps, item.pk))
     overall_entries = [
@@ -614,7 +588,7 @@ def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overa
     if scene:
         if cache_version:
             from botend.services.simc_reference_cache import cache_digest, get_or_build_shared
-            digest = cache_digest('rank_scene_v4', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
+            digest = cache_digest('rank_scene_v5', 'ptr' if use_ptr else 'live', settings.pk, scene.pk, cache_version)
             snap, _hit = get_or_build_shared(
                 'rank_scene', digest, lambda: _scene_ranking_snapshot(settings, scene), ttl=1800,
             )
@@ -658,10 +632,9 @@ def portal_ranking_page_context(use_ptr=False, scenario_id=None, *, scope='overa
                 current = dict(_ranked_entries([anchor], anchor.pk)[0], rank=None)
             if current and spec_key:
                 query.update(highlight)
-            build = next((r.revision[2] for r in rows if r.recommended), '')
             board.update(entries=entries, current=current, empty_ranking=not entries, scenario_id=scene.pk,
                          scenario_name=scene.name, targets=params['desired_targets'], duration=params['max_time'],
-                         iterations=params['iterations'], scenario_conditions=_scenario_conditions(params, build))
+                         iterations=params['iterations'], scenario_conditions=_scenario_conditions(params))
     board['module_reference_url'] = board['return_url'] = reverse('portal_simc_reference') + (
         '?' + urlencode(query) if query else '')
     return board
@@ -707,10 +680,9 @@ def admin_ranking_page_context(settings_id=None, scenario_id=None, *, use_ptr=No
         return None
     params, candidates = cohort
     rows = _hero_winners(candidates)
-    build = next((r.revision[2] for r in rows if r.recommended), '')
     base.update(entries=_ranked_entries(rows), empty_ranking=not rows,
                 use_ptr=selected.use_ptr, targets=params['desired_targets'], duration=params['max_time'],
-                scenario_conditions=_scenario_conditions(params, build),
+                scenario_conditions=_scenario_conditions(params),
                 iterations=params['iterations'], scenario_id=scene.pk, scenario_name=scene.name,
                 settings_id=selected.pk, module_rankings_url=url(selected, scene))
     base['scene_options'] = [dict(label=scenario_label(item.name, item.simulation_params.get('desired_targets'), item.simulation_params.get('max_time')), scenario_id=item.pk,
@@ -764,7 +736,7 @@ def ranking_entry(preferred_config_id=None, *, use_ptr=False, role=None):
         preferred = None
     preferred_specs = [key for key, spec in _spec_metadata().items() if spec['role'] == (role or 'dps')]
     entries = _read_queryset(use_ptr=use_ptr).annotate(
-        recommendation_order=Case(When(recommended_revision='', then=Value(1)), default=Value(0)),
+        recommendation_order=Case(When(is_recommended=False, then=Value(1)), default=Value(0)),
         role_order=Case(When(config__spec_key__in=preferred_specs, then=Value(0)),
                         default=Value(1), output_field=IntegerField()),
         preferred_order=Case(When(config_id=preferred, then=Value(0)), default=Value(1), output_field=IntegerField()),

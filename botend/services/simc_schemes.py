@@ -79,7 +79,8 @@ def binding(slot, data):
     require(hero(talent) and hero(talent) in allowed, '天赋未能确定唯一有效的英雄树')
     tasks.check_planner_coverage(config.backend, profile, apl, talent)
     payload = tasks._build_apl_payload(apl, talent)
-    if config.use_ptr and config.backend.current_version == release.REV and apl.source == SimcApl.SOURCE_PTR_PREPARED:
+    if (config.use_ptr and apl.source == SimcApl.SOURCE_PTR_PREPARED
+            and release.compatible(config.backend, profile, talent, apl)):
         payload = release.revised(payload)
     require(data.get('mode') in ('library', 'edit'), '请选择本次使用的循环来源')
     content = payload['content'] if data.get('mode') == 'library' else data.get('content', '')
@@ -96,11 +97,13 @@ def context(slot, user, data):
     profile, talent, apl, inputs, content = binding(slot, data)
     note = data.get('note', '').strip()
     require(0 < len(note) <= 300, '请填写变更或复测说明')
-    require(data.get('channel', '') in ('', special.KEY), '未知执行通道')
-    engine = (special.identity(slot, inputs, talent) if data.get('channel') == special.KEY
-              else scenes.identity(config))
-    require(engine['revision'] == config.backend.current_version and not config.backend.is_updating,
-            '后端和节点修订不一致或正在更新')
+    require(not data.get('channel') and data.get('dw_fit', '') in ('', '0', '1'), '未知场景选项，请刷新')
+    require(bool(data.get('dw_fit')) == bool(special.eligible(slot)), '请核对毁灭之风拟合选项和适用场景')
+    fit = data['dw_fit'] == '1' if data.get('dw_fit') else None
+    if fit is not None:
+        require(special.matches_scope(inputs, talent), '拟合选项仅适用于风暴使者原天赋与场景')
+    engine = scenes.identity(config, scheme=True, fit=fit)
+    require(not config.backend.is_updating, '后端正在更新')
     state = [user.pk, slot.pk, slot.generation, slot.current_id, inputs, content, engine, note]
     if slot.current_id:
         require(visible(config).filter(result_id=slot.current_id).exists(), '当前发布授权或资源已变化，请先核查')
@@ -117,17 +120,14 @@ def preview(slot, user, data):
 
 def validate_engine(config, plan, code):
     backend, engine = config.backend, plan['engine']
-    if config.use_ptr and engine['revision'] == release.REV:
+    if config.use_ptr and backend.current_version == release.REV:
         proof = SimcSceneBatch.objects.get(key=release.KEY, coordinate__active=True).plan
         with open(backend.simc_path, 'rb') as f:
             require(proof['chain'] == release.CHAIN and file_digest(f, 'sha256').hexdigest() == proof['sha256'],
                     '后端构建与已验凭据不一致')
-    if engine.get('variant') == special.KEY:
+    if 'dw_fit' in engine:
         release.check_reference8_input(code, config.spec_key, single=plan['inputs']['simulation_params']['desired_targets'] == 1)
-        validator = deepcopy(backend)
-        validator.simc_path = special.validator_path()
-        return native(validator, plan['content'], engine, code)
-    return native(backend, plan['content'], engine, code)
+    return native(backend, plan['content'], {'revision': backend.current_version}, code)
 
 
 def locked(slot):
@@ -173,15 +173,14 @@ def submit(slot, user, data):
     require(actions(code) == actions(content) and non_actions(code) == non_actions(composed(task)),
             '合成的动作或非动作输入与预览不一致')
     diagnostics = validate_engine(config, plan, code)
-    observed = (special.identity(slot, inputs, talent) if engine.get('variant') == special.KEY
-                else scenes.identity(config, engine['agent']))
+    observed = scenes.identity(config, engine['agent'], scheme=True, fit=engine.get('dw_fit'))
     require(observed == engine, '节点身份变化')
     apl, _ = SimcApl.objects.get_or_create(active_unique_key=f'system:global:scheme:{version.pk}',
         defaults=dict(name=scheme_apl_name(hero(talent), inputs['simulation_params']['desired_targets'], version.number),
             source=SimcApl.SOURCE_PTR_RESULT if config.use_ptr else 'retail_result', spec=source.spec,
             class_name=source.class_name, content=content, is_system=True, is_selectable=False,
-            sync_version=engine['revision'], validation_revision=engine['revision'],
-            validation_game_build=engine['build'], validated_content_hash=content_hash(content),
+            sync_version=config.backend.current_version, validation_revision=config.backend.current_version,
+            validation_game_build=config.backend.game_build, validated_content_hash=content_hash(content),
             validation_status=SimcApl.VALIDATION_VALID, validated_at=timezone.now(),
             validation_diagnostics=[*diagnostics, dict(code='scheme_version', version=version.pk)]))
     require(apl.is_system and apl.is_active and not apl.is_selectable and apl.owner_user_id is None
@@ -191,7 +190,10 @@ def submit(slot, user, data):
     task.apl = apl
     task.apl_version = tasks._create_or_reuse_version('apl', apl.pk, payload)
     task.execution_owner = SimcTask.EXECUTION_OWNER_AGENT
-    task.save(update_fields=['apl', 'apl_version', 'execution_owner'])
+    if 'dw_fit' in engine:
+        task.mode_params = dict(task.mode_params or {}, dw_fit=engine['dw_fit'])
+        code = special.bind_option(code, engine['dw_fit'])
+    task.save(update_fields=['apl', 'apl_version', 'execution_owner', 'mode_params'])
     snapshot = deepcopy(inputs)
     snapshot['resources']['apl'] = [apl.pk, digest(payload)]
     require(composed(task) == code and task.simulation_params == inputs['simulation_params'], '最终输入与预验不一致')

@@ -20,13 +20,13 @@ from botend.services.simc_reference import reference_spec_catalog
 
 class IssueForm(forms.ModelForm):
     note = forms.CharField(label='本次复核记录（仅管理可见）', max_length=400)
-    build = forms.RegexField(r'^(?:\d+\.)*\d+$', label='受影响游戏构建', max_length=32,
+    build = forms.RegexField(r'^(?:\d+\.)*\d+$', label='核验游戏构建', max_length=32,
                              help_text='填完整版本或末尾构建号，如 71601。')
-    revision = forms.RegexField(r'^[0-9a-fA-F]{7,40}$', required=False, label='受影响 SimC 修订',
-                                help_text='至少 7 位。仅游戏问题可留空表示不限修订。')
+    revision = forms.RegexField(r'^[0-9a-fA-F]{7,40}$', required=False, label='核验 SimC 修订',
+                                help_text='至少 7 位。仅游戏问题可留空。')
 
-    digest = forms.RegexField(r'^[0-9a-fA-F]{8,64}$', required=False, label='受影响二进制 SHA256',
-                              help_text='可选，至少 8 位。用于区分同修订的不同补丁。')
+    digest = forms.RegexField(r'^[0-9a-fA-F]{8,64}$', required=False, label='核验二进制 SHA256',
+                              help_text='可选，至少 8 位。仅供追溯，不限制成绩展示。')
 
     class Meta:
         model = SimcKnownIssue

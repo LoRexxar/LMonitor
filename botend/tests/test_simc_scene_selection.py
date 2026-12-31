@@ -82,6 +82,7 @@ class SceneSelectionTests(TestCase):
                        has_report=True, recommended=True, dps=100*n, revision=(simc_5ed.REV, 'abc', '71601'),
                        current_scenario=self.scene, snapshot={'simulation_params': scenes.sim.scenario_simulation_params(self.scene)})
         low, high = row(1), row(2)
+        low.revision = ('更新后的修订', '其他二进制', '不同构建')
         with patch.object(ranking, '_current_cohorts', return_value=[[high, low]]):
             board = ranking.ranking_page_context(self.config, low.signature, 'spec')
         self.assertEqual(board['current']['dps'], 100)
@@ -142,7 +143,8 @@ class SceneSelectionTests(TestCase):
             check_iterations(sim, 10000)
 
     def test_warlock9_release_only_signed_local_and_two_hop_archive(self):
-        from types import SimpleNamespace
+        from .legacy_reference import legacy_projection
+        legacy_projection(self)
         from django.http import Http404
         from django.utils import timezone
         from botend.management.commands import warlock9 as cmd, rerun_simc_5ed as stage
@@ -196,10 +198,7 @@ class SceneSelectionTests(TestCase):
             self.assertEqual(cmd.src._read_queryset().get(config=self.config).result_id, local.pk)
             for row in (first, old, local):
                 self.assertEqual(report(row.pk, True)[0].result.pk, row.pk)
-            cohorts = cmd.rankings._comparable_groups([
-                SimpleNamespace(pk=pk, revision=tuple(rev), recommended=True)
-                for pk, rev in [(10000, state['prior']), (local.pk, state['current']), (99999, state['current'])]])
-            self.assertEqual([[r.pk for r in group] for group in cohorts], [[10000, local.pk], [99999]])
+            self.assertEqual([r.pk for r in cmd.rankings._scene_rows(self.config.settings, self.scene)[1]], [local.pk])
             run = local.task.simulation_runs.get()
             SimulationRun.objects.filter(pk=run.pk).update(input_hash='x'*64)
             with self.assertRaises(Http404):
@@ -481,6 +480,8 @@ class SceneSelectionTests(TestCase):
                         _resolve_public_reference_report(pk, True)
 
     def _release_flow(self, owned):
+        from .legacy_reference import legacy_projection
+        legacy_projection(self)
         from botend.services import simc_release_71601 as release
         from botend.services.simc_reference_rankings import _read_queryset
         from botend.portal.simc_reference import _resolve_public_reference_report
@@ -608,7 +609,7 @@ class SceneSelectionTests(TestCase):
             self.assertFalse(release.previous_engine(late, self.config.settings.scenarios.last(), {}))
             late.pk = row.pk + 1
             late.selection = dict(winner=True, identity=dict(version, patch='d' * 64))
-            self.assertTrue(release.previous_engine(late, self.scene, {}))
+            self.assertFalse(release.previous_engine(late, self.scene, {}))
             late.selection['identity'] = dict(version, revision='c' * 40)
             self.assertFalse(release.previous_engine(late, self.scene, {}))
             late.pk = old.pk

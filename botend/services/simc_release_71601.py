@@ -63,18 +63,8 @@ def previous_engine(row, scene, cache):
             or resources.get('profile') != scope['profile'] or resources.get('template') != scope['template']
             or frozen.get('simulation_params') != scope['params']):
         return False
-    if row.pk <= release['cutoff']:
-        return True
-    if row.selection and row.selection.get('winner'):
-        identity = row.selection.get('identity', {})
-        return identity.get('revision') == REV and identity.get('patch') != PATCH
-    if not row.task_id:
-        return True
-    run = row.task.simulation_runs.filter(status='completed').values('resource_manifest').first()
-    if not run:
-        return True
-    claim = (run['resource_manifest'] or {}).get('scene_claim') or {}
-    return not claim or (claim.get('revision') == REV and claim.get('patch') != PATCH)
+    # 旧发布批次明确淘汰的原坐标保留隔离。后来的成绩按实际授权和当前指针验收。
+    return row.pk <= release['cutoff']
 
 
 def _owned_source(entries, item, result_id):

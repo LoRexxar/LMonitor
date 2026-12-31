@@ -19,6 +19,17 @@ from . import test_reference_schemes as fixtures
 
 
 class RevisionTests(SimpleTestCase):
+    def test_default_patch_and_option_probe(self):
+        import simc_agent_consumer as consumer
+        self.assertEqual(sha256(consumer._read_simc_native_patch(v.REV)).hexdigest(), v.DEFAULT_PATCH)
+        with patch.object(consumer.subprocess, 'run') as probe:
+            probe.return_value = Mock(returncode=0, stdout=b'12.3.0.72001 PTR')
+            self.assertTrue(consumer._probe_dw('simc', '12.3.0.72001'))
+            for flag, call in enumerate(probe.call_args_list):
+                self.assertIn(f'{v.OPTION}={flag}', call.args[0])
+            probe.return_value.returncode = 70
+            self.assertFalse(consumer._probe_dw('simc', '12.3.0.72001'))
+
     def test_checkout_differs_from_upstream(self):
         for cls, expected in [(launcher.PinnedAgent, 'e'*40), (launcher.SimcAgentConsumer, 'a'*40)]:
             consumer = object.__new__(cls)
@@ -67,25 +78,26 @@ class EngineTests(TestCase):
                 'native_patchset_sha256': v.PATCH, 'scene_binary': dict(binary_revision=v.REV,
                 binary_sha256=v.BINARY, binary_identity_status='ok', ptr_dbc_build=v.BUILD)})
 
-    @patch.object(v, 'PARENT', 'a'*64)
     @patch.object(special, 'SPEC', 'warrior_fury')
     def test_channel_receipt_ranking_and_offline_rollback(self):
         slot = self.create(self.old).slots.get(scene=self.old.scenario)
         old = slot.current.scheme_trial
         default = self.agent
         self.agent = self.node()
-        data = dict(self.data, channel=special.KEY)
+        data = dict(self.data, dw_fit='1')
         self.assertFalse(special.eligible(slot))
         with self.assertRaises(ValueError):
             service.preview(slot, self.user, data)
         with patch.dict(special.CODES, {(1, 300): sha256(self.old.talent.talent.encode()).hexdigest()}):
-            plan = service.preview(slot, self.user, data)
-            self.engine = plan['engine']
-            self.assertEqual(self.engine['parent'], self.old.pk)
-            data['token'] = plan['token']
-            self.assertRaises(ValueError, service.submit, slot, self.user, dict(data, channel=''))
-            trial = service.submit(slot, self.user, data)
-            self.assertEqual(trial, service.submit(slot, self.user, data))
+            # 仅夹具重现迁移前的 v2，生产已没有该入口。
+            legacy = dict(service.scenes.measured_claim(self.agent, True), parent=self.old.pk,
+                          variant=special.KEY, backend=v.REV)
+            with patch.object(service.scenes, 'identity', return_value=legacy):
+                plan = service.preview(slot, self.user, data)
+                self.engine = plan['engine']
+                data['token'] = plan['token']
+                trial = service.submit(slot, self.user, data)
+                self.assertEqual(trial, service.submit(slot, self.user, data))
             task = trial.result.task
             self.assertEqual(runs._discover_claim_task_id(self.agent, timezone.now()), task.pk)
             self.assertTrue(special.eligible(slot))
@@ -110,46 +122,74 @@ class EngineTests(TestCase):
             task.artifacts.update(file_path=publication.storage.object_key_for_run(run))
             self.agent.is_active = False
             self.agent.save()
+            service.scenes.identity.side_effect = default_identity
             self.assertRaises(ValueError, service.preview, slot, self.user, data)
-            with self.assertRaises(ValueError):
-                publication.decide(slot, self.user, trial.pk, 'adopt', 0, '缺少可比组')
-            with patch.object(warlock, 'published', return_value=dict(
-                    prior=(v.REV, v.PARENT, v.BUILD), others=[self.old.pk])), \
-                    patch.object(warlock, 'local_filter', return_value=warlock.Q(pk__in=[])):
-                publication.decide(slot, self.user, trial.pk, 'adopt', 0, '验证')
+            publication.decide(slot, self.user, trial.pk, 'adopt', 0, '验证')
             slot.refresh_from_db()
             self.assertEqual(slot.current_id, trial.result_id)
             trial.refresh_from_db()
             self.assertTrue(trial.published)
             self.assertContains(self.client.get(reverse('simc_scheme', args=[slot.scheme_id])
-                + '?slot=' + str(slot.pk)), 'value="enhancement125" selected')
-            parent = (v.REV, v.PARENT, v.BUILD)
-            state = dict(prior=parent, current=(v.REV, warlock.BINARY, v.BUILD),
-                         rows={'0': {'id': 999}}, others=[self.old.pk, 998])
-            def row(pk, rev):
-                return SimpleNamespace(pk=pk, recommended=True, revision=rev)
-            candidate = row(trial.result_id, (v.REV, v.BINARY, v.BUILD))
-            with patch.object(warlock, 'published', return_value=state), \
-                    patch.object(warlock, 'local_filter', return_value=warlock.Q(pk__in=[])):
-                groups = ranks._comparable_groups([row(998, parent), row(999, state['current']),
-                    candidate, row(997, candidate.revision), row(996, (v.REV, 'x'*64, v.BUILD))])
-                self.assertEqual(sorted(len(g) for g in groups), [1, 3])
-                self.assertTrue(candidate.frequency_estimate)
+                + '?slot=' + str(slot.pk)), 'value="1" selected')
+            with patch.object(warlock, 'local_filter', return_value=warlock.Q(pk__in=[])):
                 params, visible = ranks._scene_rows(self.config.settings, self.old.scenario)
                 self.assertEqual([row.pk for row in visible], [trial.result_id])
-                self.assertTrue(visible[0].frequency_estimate)
-                self.assertTrue(ranks._ranked_entries(visible)[0]['frequency_estimate'])
+                self.assertNotIn('frequency_estimate', ranks._ranked_entries(visible)[0])
                 detail = ranks.configuration_results(self.config, trial.result.profile_id,
                     trial.result.talent_id, trial.result.apl_id)
-                self.assertTrue(detail[0]['frequency_estimate'])
-                self.assertFalse(special.approved([candidate], dict(state, others=[])))
+                self.assertNotIn('frequency_estimate', detail[0])
+                self.agent = default
+                default.capabilities = dict(native_patchset_sha256='7'*64, scene_binary=dict(
+                    binary_revision='b'*40, binary_identity_status='ok', ptr_dbc_build='12.3.0.72000',
+                    binary_sha256='d'*64, dw_fit=True))
+                default.current_version = 'b'*40
+                default.binary_available = True
+                default.status = 'online'
+                default.last_seen_at = timezone.now()
+                default.save()
+                self.assertRaises(ValueError, service.preview, slot, self.user, self.data)
+                self.assertRaises(ValueError, service.preview, slot, self.user, dict(data, dw_fit='x'))
+                for flag in ('1', '0'):
+                    if flag == '0':
+                        default.capabilities['scene_binary'].pop('dw_fit')
+                        default.save()
+                        self.assertRaises(ValueError, service.preview, slot, self.user, data)
+                    data.update(dw_fit=flag)
+                    plan = service.preview(slot, self.user, data)
+                    self.engine = plan['engine']
+                    data['token'] = plan['token']
+                    self.assertRaises(ValueError, service.submit, slot, self.user, dict(data, dw_fit=str(1-int(flag))))
+                    fresh = service.submit(slot, self.user, data)
+                    self.assertEqual(fresh.version_id, trial.version_id)
+                    task = fresh.result.task
+                    with transaction.atomic(), patch.object(runs, 'authenticate_bearer', return_value=default), \
+                            patch.object(runs, '_check_agent_ready'):
+                        job = runs._claim_task(task.pk, default, '', 'regular')
+                        self.assertEqual(job['input'].count(v.OPTION), int(flag))
+                        self.assertIs(task.simulation_runs.get().resource_manifest['dw_fit'], bool(int(flag)))
+                        transaction.set_rollback(True)
+                    self.complete(fresh.result)
+                    new_run = task.simulation_runs.get()
+                    new_run.lease_token_hash = 'b'*64
+                    new_run.resource_manifest['dw_fit'] = flag == '1'
+                    new_run.save()
+                    task.artifacts.update(file_path=publication.storage.object_key_for_run(new_run))
+                    publication.decide(slot, self.user, fresh.pk, 'adopt', slot.generation, '普通节点')
+                    slot.refresh_from_db()
+                    self.assertEqual(slot.current_id, fresh.result_id)
+                    self.assertContains(self.client.get(reverse('simc_scheme', args=[slot.scheme_id])
+                        + '?slot=' + str(slot.pk)), f'value="{flag}" selected')
+                    self.assertEqual([r.pk for r in ranks._scene_rows(self.config.settings, self.old.scenario)[1]],
+                                     [fresh.result_id])
+                publication.decide(slot, self.user, trial.pk, 'rollback', slot.generation, '恢复旧版')
+                slot.refresh_from_db()
+                self.assertEqual(slot.current_id, trial.result_id)
                 run.result_summary = dict(run.result_summary, scene_sha256=v.PARENT)
                 run.save()
-                self.assertFalse(special.approved([candidate], state))
-            publication.decide(slot, self.user, old.pk, 'rollback', 1, '恢复原版')
+                self.assertRaises(ValueError, publication.receipt, trial)
+            publication.decide(slot, self.user, old.pk, 'rollback', slot.generation, '恢复原版')
             slot.refresh_from_db()
             self.assertEqual(slot.current_id, self.old.pk)
-            self.assertFalse(special.approved([candidate], state))
 
     def test_dedicated_node_does_not_receive_unrelated_work(self):
         node = self.node()
@@ -157,13 +197,13 @@ class EngineTests(TestCase):
         task.current_status = 0
         task.save()
         self.assertIsNone(runs._discover_claim_task_id(node, timezone.now()))
-        with patch.object(special.scenes, 'talent_version', return_value=SimpleNamespace(current_build=v.BUILD)):
+        with patch.object(service.scenes, 'talent_version', return_value=SimpleNamespace(current_build=v.BUILD)):
             # 走未打桩的原始查询，专用主机即使错误报告父二进制也不参与普通选择。
             node.capabilities['scene_binary']['binary_sha256'] = 'a'*64
             node.save()
             with self.assertRaises(ValueError):
                 default_identity(self.config)
-            self.assertFalse(special.scenes.matches_agent(node, dict(agent=node.pk, revision=v.REV,
+            self.assertFalse(service.scenes.matches_agent(node, dict(agent=node.pk, revision=v.REV,
                 sha256=v.BINARY, patch=v.PATCH, ptr=True, build=v.BUILD)))
         node.capabilities = {}
         with patch.object(runs, 'authenticate_bearer', return_value=node), patch.object(runs, '_check_agent_ready'):

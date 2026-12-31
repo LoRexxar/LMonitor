@@ -36,6 +36,7 @@ def matches_agent(agent, version):
     cap = scene_capabilities(agent)
     return (agent.pk == version['agent'] and agent.binary_available and agent.is_active
             and agent.task_scope != SimcAgent.TASK_SCOPE_REGULAR_ONLY
+            and (not version.get('dw_fit') or cap.get('dw_fit') is True)
             and cap.get('binary_identity_status') == 'ok'
             and cap.get('binary_revision') == agent.current_version == version['revision']
             and cap.get('binary_sha256') == version['sha256']
@@ -71,11 +72,11 @@ def verified_run(claim, agent_id, summary, version):
             and observed.get('build') == claim['build'] and observed.get('ptr') is claim['ptr'])
 
 
-def identity(config, agent_id=None):
+def identity(config, agent_id=None, *, scheme=False, fit=None):
     """采用本分支在线节点的最新实测构建。后台版本和天赋库仅记作来源。"""
-    metadata = talent_version(config.use_ptr).current_build
+    metadata = None if scheme else talent_version(config.use_ptr).current_build
     pattern = r'\d+\.\d+\.\d+\.\d+'
-    if not re.fullmatch(pattern, metadata or ''):
+    if not scheme and not re.fullmatch(pattern, metadata or ''):
         raise ValueError('分支天赋版本缺少完整构建')
     agents = config.backend.agents.filter(is_active=True, binary_available=True).exclude(
         task_scope=SimcAgent.TASK_SCOPE_REGULAR_ONLY).order_by('pk')
@@ -87,10 +88,21 @@ def identity(config, agent_id=None):
         proof = measured_claim(agent, config.use_ptr)
         if not proof or not agent.is_online() or not re.fullmatch(pattern, proof['build']):
             continue
+        if scheme:
+            # 按能力选取，领取和验收仍核对这次冻结的完整身份。
+            if agent_id and agent.pk != agent_id:
+                continue
+            if fit and (scene_capabilities(agent).get('dw_fit') is not True or 'patch' not in proof):
+                continue
+            if fit is not None:
+                proof.update(dw_fit=fit)
+            return dict(proof, backend=config.backend.current_version)
         # 不把正式服的 DBC 当成 PTR，也不因同一资料片的小版本差异而修改全站天赋库。
         if proof['build'].split('.')[:2] != metadata.split('.')[:2]:
             continue
         eligible.append(proof)
+    if scheme:
+        raise ValueError('没有已实测拟合开关的普通节点' if fit else '没有可执行本分支试跑的在线节点')
     if not eligible:
         raise ValueError(f'没有可执行的已核验节点，天赋库 {metadata}，请核对分支、任务范围、心跳和二进制探测')
     latest = max(eligible, key=lambda v: tuple(map(int, v['build'].split('.'))))['build']

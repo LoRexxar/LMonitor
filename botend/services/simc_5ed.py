@@ -27,7 +27,7 @@ def approved_ids(revision):
 
 
 def compatible(backend, profile, talent, apl):
-    if backend.pk != old.BACKEND or backend.current_version != REV or not profile.use_ptr:
+    if backend.pk != old.BACKEND or not profile.use_ptr:
         return False
     if not old.SimcReferencePublication.objects.filter(
             spec_key=profile.spec, use_ptr=True, is_published=True, profiles=profile, talents=talent, apls=apl).exists():

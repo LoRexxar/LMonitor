@@ -163,13 +163,8 @@ def _store(values, existing=None, *, protect_latest=False):
     if not existing:
         Entry.objects.create(**values)
         return True
-    # 同一有效输入已发布正式优胜，常规重跑保留在历史中，不能隐式替换发布决策。
-    if (protect_latest and existing.is_current and existing.recommended_revision
-            and not values['recommended_revision'] and existing.result_id != values['result_id']
-            and existing.input_signature == values['input_signature']):
-        return False
-    if (protect_latest and existing.result_id > values['result_id']
-            and existing.input_signature == values['input_signature']):
+    # 写入顺序服从已采用的指针，迟到的旧记录不能替换当前成绩。
+    if protect_latest and existing.is_current and not values['is_current'] and existing.result_id != values['result_id']:
         return False
     changed = {key: value for key, value in values.items() if getattr(existing, key) != value}
     if not changed:

@@ -36,6 +36,29 @@ class SchemeTests(TestCase):
                          mode='edit', content='actions=auto_attack\nactions+=/rampage', note='首轮')
         self.list_url = '/dashboard/frontend-simulations/schemes/?branch=ptr'
 
+    def test_same_scene_different_engines(self):
+        from botend.services import simc_reference_rankings as ranks
+        old = self.create(self.old).slots.get(scene=self.old.scenario)
+        new = service.create(self.user, self.config.pk, '同场另一方案', [old.scene_id]).slots.get()
+        self.engine = dict(self.engine, revision='e'*40, build='12.3.0.72001', patch='b'*64, sha256='d'*64)
+        service.scenes.identity.return_value = self.engine
+        trial = self.trial(new)
+        publication.decide(new, self.user, trial.pk, 'adopt', 0, '跨版本')
+        service.index.refresh_configs()
+        service.index.Entry.objects.filter(result_id=self.old.pk).update(
+            recommended_revision='', recommended_sha256='', recommended_build='')
+        expected = {self.old.pk, trial.result_id}
+        params, rows = ranks._scene_rows(self.config.settings, old.scene)
+        self.assertEqual({r.pk for r in rows}, expected)
+        self.assertNotIn('站桩', ranks._scenario_conditions(dict(params, fight_style='HecticAddCleave')))
+        for row in rows:
+            board = ranks.ranking_page_context(self.config, row.signature, 'spec')
+            self.assertEqual({r['result_id'] for r in board['entries']}, expected)
+            self.assertEqual(board['current']['result_id'], row.pk)
+            self.assertNotIn('构建', board['scenario_conditions'])
+        self.old.task.simulation_runs.update(status='failed')
+        self.assertEqual([r.pk for r in ranks._scene_rows(self.config.settings, old.scene)[1]], [trial.result_id])
+
     def test_page_and_security(self):
         page = self.client.get(self.list_url)
         self.assertContains(page, '建立方案')
@@ -172,7 +195,7 @@ class SchemeTests(TestCase):
         baseline.selection['identity']['sha256'] = 'c'*64
         trial = SimpleNamespace(result=self.old, baseline=baseline)
         compare(trial)
-        self.assertIn('引擎或游戏版本不同或未知，仅供参考', trial.comparison)
+        self.assertTrue(trial.comparison.startswith('同条件'))
 
     def test_agent_object_without_local_file(self):
         self.files.stop()

@@ -12,7 +12,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from botend.dashboard.simc_issues import IssueForm
-from botend.models import SimcKnownIssue, SimulationRun
+from botend.models import SimcKnownIssue
 from botend.templatetags.simc_issues import issue_catalog, issue_map
 from . import test_reference_schemes as fixtures
 
@@ -62,18 +62,13 @@ class IssueTests(TestCase):
         with self.assertNumQueries(1):
             matches = issue_map([dict(issue_scope=[i, *scope[1:]]) for i in range(200)])
             self.assertEqual(sum(len(v) for v in matches.values()), 200)
-        for index, wrong in enumerate(['wrong', False, '图腾祭司', 8, '71602', 'abcd123', 'b'*64,], 1):
+        for index, wrong in enumerate(['wrong', False, '图腾祭司', 8], 1):
             changed = scope.copy()
             changed[index] = wrong
             self.assertFalse(issue_map([dict(issue_scope=changed)])[1])
-        scope[0] = self.old.pk
-        scope[6] = self.engine['revision']
-        scope[-1] = ''
-        row = dict(issue_scope=scope)
-        with self.assertNumQueries(2):
-            self.assertEqual(issue_map([row])[self.old.pk], [issue])
-        SimulationRun.objects.filter(task_id=self.old.task_id).update(result_summary={})
-        self.assertFalse(issue_map([row])[self.old.pk])
+        for evidence in (['71602', 'abcd123', 'b'*64], ['', '', '']):
+            with self.assertNumQueries(1):
+                self.assertEqual(issue_map([dict(issue_scope=scope[:5] + evidence)])[1], [issue])
 
     def test_public_cached_pages(self):
         self.create(self.old)
@@ -102,7 +97,7 @@ class IssueTests(TestCase):
             check(issue.title)
             issue.digest = 'b'*8
             issue.save()
-            check(None)
+            check(issue.title)
             issue.digest = 'a'*8
             issue.game_state = 'fixed'
             issue.save()
@@ -138,11 +133,9 @@ class IssueTests(TestCase):
         self.assertEqual(SimcKnownIssue.objects.filter(visible=False, game_state='unknown', simc_state='unknown').count(), 8)
         self.assertEqual(sum(item.public_kind == 'wow' for item in issue_catalog(True)), 4)
         scope[-1] = '0e552b62'
-        game, = issue_map([dict(issue_scope=scope)])[9]
-        self.assertEqual(game.public_kind, 'wow')
-        self.assertTrue(game.import_key.endswith('-020'))
+        self.assertEqual(issue_map([dict(issue_scope=scope)])[9], matches)
         scope[3:5] = ['灵魂收割者', 8]
-        self.assertEqual({item.import_key[-3:] for item in issue_map([dict(issue_scope=scope)])[9]}, {'020', '024'})
+        self.assertEqual({item.import_key[-3:] for item in issue_map([dict(issue_scope=scope)])[9]}, {'004', '005', '012', '015', '020', '024'})
         scope[1:4] = ['shaman_enhancement', True, '风暴使者']
         scope[-1] = 'f0b75234'
         issue, = issue_map([dict(issue_scope=scope)])[9]

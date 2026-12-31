@@ -11,7 +11,7 @@
     </table>
     {% elif bug.magnitude %}<p>{{ bug.magnitude|prose }}</p>{% endif %}
     <details class="issue-proof"><summary>版本与依据{% if bug.due %} · 待复查{% endif %}</summary>
-        <p>{{ bug.public_type }} · {{ bug.label }}{% if bug.hero %} · {{ bug.hero_name }}{% endif %}{% if bug.targets %} · {{ bug.targets }} 目标{% endif %} · {% if bug.use_ptr %}PTR{% else %}正式服{% endif %} {{ bug.build }}{% if bug.revision %} · SimC {{ bug.revision }}{% endif %}{% if bug.digest %} · 限指定构建产物{% endif %} · {{ bug.checked|date:"Y-m-d" }} 核验</p>
+        <p>{{ bug.public_type }} · {{ bug.label }}{% if bug.hero %} · {{ bug.hero_name }}{% endif %}{% if bug.targets %} · {{ bug.targets }} 目标{% endif %} · {% if bug.use_ptr %}PTR{% else %}正式服{% endif %} {{ bug.build }}{% if bug.revision %} · SimC {{ bug.revision }}{% endif %} · {{ bug.checked|date:"Y-m-d" }} 核验</p>
         {% if bug.game_version or bug.simc_version %}<p>游戏 {{ bug.game_version|default:"待核" }} · 上游 {{ bug.simc_version|default:"待核" }}</p>{% endif %}
         {% if bug.mitigation %}<p>{{ bug.mitigation|prose }}</p>{% endif %}
         {% if bug.metrics %}<p>{{ bug.magnitude|prose }}</p>{% endif %}
