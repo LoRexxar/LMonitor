@@ -10,7 +10,7 @@ import {
   createHdrBloomComposer,
   createAdaptiveQuality,
   attachHeroWeapons,
-} from './ptr/visual-fx.js?v=4';
+} from './ptr/visual-fx.js?v=5';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -751,7 +751,7 @@ export async function attachReal3dSkin(engine, scanned, {
         pick.setLoop(THREE.LoopRepeat);
       }
       pick.play();
-      if (curAct && curAct !== pick) curAct.crossFadeTo(pick, fadeDur, name !== 'Death');
+      if (curAct && curAct !== pick) curAct.crossFadeTo(pick, fadeDur, false);
       else pick.fadeIn(fadeDur);
       curAct = pick;
       curName = name;
@@ -793,7 +793,7 @@ export async function attachReal3dSkin(engine, scanned, {
     root.visible = false;
     skinRoot.add(root);
     const actor = {
-      root, model, mixer, setAnim, playAt, setBlocked,
+      root, model, mixer, actions, setAnim, playAt, setBlocked,
       smoothYaw: null, isRunning: false,
       lastPos: new THREE.Vector3(), hasLast: false, smoothSpeed: 0,
     };
@@ -1049,8 +1049,8 @@ export async function attachReal3dSkin(engine, scanned, {
     const realDt = engine.G.exportDt || clamp((now - lastPerf) / 1000, 0, 0.05);
     lastPerf = now;
     const simDeltaMs = lastSimTime >= 0 ? Math.abs(simTime - lastSimTime) : 0;
-    const simAdvancing = simDeltaMs > 0.5 || (engine.G.mode === 'walk' && engine.G.hero?.speed > 0.01);
-    // 跨段定位时完成一次淡入，暂停在命中帧也能直接看到新动作。
+    const simAdvancing = simDeltaMs > 0.5 || !engine.G.paused || (engine.G.mode === 'walk' && engine.G.hero?.speed > 0.01);
+    // 跨段定位时完成一次淡入；播放态下即便媒体时钟帧间未跳动也保持骨骼 60fps 流畅推进，避免隔帧停顿。
     const animDt = simDeltaMs > 240 ? 0.11 : simAdvancing ? realDt : 0;
     const simDtSec = clamp(simDeltaMs * 0.001, 0.001, 0.1);
     lastSimTime = simTime;
@@ -1133,7 +1133,8 @@ export async function attachReal3dSkin(engine, scanned, {
       const isCasting = (B.casts || []).some(c => c[0] <= simTime && simTime < c[1] && c[4] === casterId && c[5] !== '点名');
       const hit = swingPhase(casterId, simTime, 440, 910);
       if (isDead || isCasting || hit < 0 || !actor.playAt('Attack', hit, elapsedSec)) {
-        actor.setAnim(isDead ? 'Death' : isCasting ? 'Cast' : actor.smoothSpeed > 1.8 ? 'Run' : 'Stand', elapsedSec, isDead);
+        const castAnim = actor.actions?.CastReady ? 'CastReady' : 'Cast';
+        actor.setAnim(isDead ? 'Death' : isCasting ? castAnim : actor.smoothSpeed > 1.8 ? 'Run' : 'Stand', elapsedSec, isDead);
       }
       actor.setBlocked(!!vg.userData.blocked);
       actor.mixer.update(animDt);

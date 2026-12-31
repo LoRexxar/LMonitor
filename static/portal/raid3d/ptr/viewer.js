@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=21';
-import { createHdrBloomComposer, createAdaptiveQuality, createCombatAudioEngine } from './visual-fx.js?v=4';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=22';
+import { createHdrBloomComposer, createAdaptiveQuality, createCombatAudioEngine } from './visual-fx.js?v=5';
 import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
@@ -178,6 +178,8 @@ export function mount(host, {
   let data = null;
   let raf = 0;
   let lastNow = performance.now();
+  let lastRawMediaTime = -1;
+  let lastRawMediaPerf = 0;
   let activeUntil = 0;
   let disposed = false;
 
@@ -1455,7 +1457,21 @@ export function mount(host, {
     const dt = clamp((now - lastNow) / 1000, 0.001, 0.08);
     lastNow = now;
 
-    const mediaTime = Number.isFinite(media?.currentTime) ? media.currentTime : 0;
+    const rawMediaTime = Number.isFinite(media?.currentTime) ? media.currentTime : 0;
+    let mediaTime = rawMediaTime;
+    if (media && !media.paused && !media.ended && !exporting && media.readyState >= 2) {
+      if (Math.abs(rawMediaTime - lastRawMediaTime) > 0.0005) {
+        lastRawMediaTime = rawMediaTime;
+        lastRawMediaPerf = now;
+      } else if (lastRawMediaPerf > 0) {
+        // 浏览器音视频 currentTime 往往 25~100ms 跳动一次；帧间平滑外推确保 60fps 走位与动作零卡顿
+        const extra = clamp(((now - lastRawMediaPerf) / 1000) * (media.playbackRate || 1), 0, 0.14);
+        mediaTime = rawMediaTime + extra;
+      }
+    } else {
+      lastRawMediaTime = rawMediaTime;
+      lastRawMediaPerf = now;
+    }
     const demoOpt = demoData ? { data: demoData, mode: demoMode, split: 0.68 } : null;
     const resolved = resolveBattleTime(data, boss, mode, chapter, mediaTime, demoOpt);
     const { kind, D, tMs, idx: activeIdx, frac } = resolved;

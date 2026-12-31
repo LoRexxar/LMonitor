@@ -851,17 +851,17 @@ export function createCombatActionVfx(glowTex) {
   return { root, spawnSlash, spawnBolt, spawnSpark, clear, update, dispose };
 }
 
-// 9 位传奇英雄的精确手掌骨骼（由 GLB inverseBindMatrices 实测定位，bind pose 均对齐 +Z 正前、+Y 向上）。
+// 9 位传奇英雄的精确手掌中心与前臂盾牌骨骼（由 GLB inverseBindMatrices 与动画关键帧实测校准）。
 const HERO_HAND_BONES = {
-  turalyon: { r: 'bone_47', l: 'bone_41' },
-  liadrin:  { r: 'bone_44', l: 'bone_39' },
-  arator:   { r: 'bone_54', l: 'bone_49' },
-  valeera:  { r: 'bone_49', l: 'bone_44' },
-  thrall:   { r: 'bone_53', l: 'bone_48' },
-  khadgar:  { r: 'bone_39', l: 'bone_33' },
-  alleria:  { r: 'bone_42', l: 'bone_37' },
-  tyrande:  { r: 'bone_47', l: 'bone_48' },
-  velen:    { r: 'bone_38', l: 'bone_41' },
+  turalyon: { r: 'bone_47', rPalm: [-0.054, -0.107, 0.020], lArm: 'bone_35', lShield: [0.208, -0.162, 0.048] },
+  liadrin:  { r: 'bone_44', rPalm: [-0.032, -0.104, 0.022], lArm: 'bone_33', lShield: [0.162, -0.145, 0.038] },
+  arator:   { r: 'bone_54', rPalm: [-0.048, -0.113, 0.055] },
+  valeera:  { r: 'bone_49', rPalm: [-0.032, -0.104, 0.022], l: 'bone_44', lPalm: [0.032, -0.104, 0.022] },
+  thrall:   { r: 'bone_53', rPalm: [0.088, -0.160, 0.052] },
+  khadgar:  { r: 'bone_39', rPalm: [-0.054, -0.107, 0.020] },
+  alleria:  { l: 'bone_37', lPalm: [0.032, -0.104, 0.022] },
+  tyrande:  { r: 'bone_47', rPalm: [-0.080, -0.057, 0.025] },
+  velen:    { r: 'bone_38', rPalm: [0.030, -0.148, 0.038] },
 };
 
 function makeWeaponMat(color, metalness = 0.82, roughness = 0.28, emissive = 0x000000, emissiveIntensity = 0) {
@@ -882,22 +882,22 @@ function buildSwordMesh({ length = 1.25, width = 0.11, bladeColor = 0xdce6f5, gu
   const grip = makeWeaponMat(0x2d1f18, 0.15, 0.85);
   const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(glowColor).multiplyScalar(1.45), toneMapped: false });
 
-  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.030, 0.28, 8).rotateX(Math.PI * 0.5), grip);
-  handle.position.z = -0.04;
-  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), gold);
-  pommel.position.z = -0.20;
-  const guard = new THREE.Mesh(new THREE.BoxGeometry(width * 2.8, 0.055, 0.065), gold);
-  guard.position.z = 0.12;
+  // 握柄中心严格落在 (0,0,0)，直接契合英雄握拳掌心
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.030, 0.26, 8).rotateX(Math.PI * 0.5), grip);
+  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.050, 0), gold);
+  pommel.position.z = -0.15;
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(width * 2.8, 0.052, 0.062), gold);
+  guard.position.z = 0.13;
   const blade = new THREE.Mesh(new THREE.BoxGeometry(width, 0.024, length * 0.82), steel);
-  blade.position.z = 0.12 + length * 0.41;
+  blade.position.z = 0.13 + length * 0.41;
   const tip = new THREE.Mesh(new THREE.ConeGeometry(width * 0.56, length * 0.22, 4).rotateX(Math.PI * 0.5).rotateZ(Math.PI * 0.25), steel);
   tip.scale.set(1, 0.28, 1);
-  tip.position.z = 0.12 + length * 0.91;
+  tip.position.z = 0.13 + length * 0.91;
   const fuller = new THREE.Mesh(new THREE.BoxGeometry(width * 0.28, 0.030, length * 0.72), glow);
-  fuller.position.z = 0.12 + length * 0.40;
+  fuller.position.z = 0.13 + length * 0.40;
 
   g.add(handle, pommel, guard, blade, tip, fuller);
-  g.rotation.set(-0.18, 0, 0);
+  g.rotation.set(-0.08, 0, 0);
   return g;
 }
 
@@ -907,17 +907,17 @@ function buildShieldMesh({ trimColor = 0xd9a84e, faceColor = 0x223d68, crestColo
   const face = makeWeaponMat(faceColor, 0.55, 0.42);
   const crest = new THREE.MeshBasicMaterial({ color: new THREE.Color(crestColor).multiplyScalar(1.35), toneMapped: false });
 
-  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.30, 0.06, 6).rotateZ(Math.PI * 0.5), face);
-  body.scale.set(1, 1.25, 0.92);
-  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.045, 6, 6).rotateY(Math.PI * 0.5), trim);
-  rim.scale.set(1, 1.24, 0.92);
-  const boss = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), crest);
-  boss.position.x = 0.045;
-  boss.scale.set(0.45, 1.3, 0.9);
+  // 盾牌挂在左前臂外侧（+X 朝外，+Y 沿前臂长轴），挥击和奔跑时始终紧贴手臂
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.40, 0.28, 0.055, 6).rotateZ(Math.PI * 0.5), face);
+  body.scale.set(1, 1.24, 0.90);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.37, 0.042, 6, 6).rotateY(Math.PI * 0.5), trim);
+  rim.scale.set(1, 1.23, 0.90);
+  const boss = new THREE.Mesh(new THREE.OctahedronGeometry(0.105, 0), crest);
+  boss.position.x = 0.042;
+  boss.scale.set(0.45, 1.28, 0.88);
 
   g.add(body, rim, boss);
-  g.position.set(0.10, -0.02, 0.06);
-  g.rotation.set(0, 0.25, 0);
+  g.rotation.set(0, 0.18, 0);
   return g;
 }
 
@@ -929,21 +929,23 @@ function buildHammerMesh() {
   const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x52d6ff).multiplyScalar(1.5), toneMapped: false });
 
   const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.96, 8).rotateX(Math.PI * 0.5), grip);
-  haft.position.z = 0.32;
+  haft.position.z = 0.28;
+  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), gold);
+  pommel.position.z = -0.21;
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 0.32), iron);
-  head.position.z = 0.78;
+  head.position.z = 0.74;
   const band = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.10, 0.34), gold);
-  band.position.z = 0.78;
+  band.position.z = 0.74;
   const rune = new THREE.Mesh(new THREE.BoxGeometry(0.305, 0.04, 0.22), glow);
-  rune.position.z = 0.78;
+  rune.position.z = 0.74;
 
-  g.add(haft, head, band, rune);
-  g.rotation.set(-0.22, 0, 0);
+  g.add(haft, pommel, head, band, rune);
+  g.rotation.set(-0.10, 0, 0);
   return g;
 }
 
 function buildDaggerMesh(glowHex = 0xff4568) {
-  return buildSwordMesh({ length: 0.68, width: 0.075, bladeColor: 0x3b384a, guardColor: 0xc29244, glowColor: glowHex });
+  return buildSwordMesh({ length: 0.66, width: 0.072, bladeColor: 0x3b384a, guardColor: 0xc29244, glowColor: glowHex });
 }
 
 function buildStaffMesh({ shaftColor = 0x4b3628, headColor = 0xd9b056, orbColor = 0xb47cff, tall = 1.95 }) {
@@ -952,47 +954,66 @@ function buildStaffMesh({ shaftColor = 0x4b3628, headColor = 0xd9b056, orbColor 
   const gold = makeWeaponMat(headColor, 0.86, 0.26);
   const orbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(orbColor).multiplyScalar(1.55), toneMapped: false });
 
-  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, tall, 8), wood);
-  shaft.position.y = tall * 0.26;
-  const cradle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.028, 8, 18, Math.PI * 1.45), gold);
-  cradle.position.y = tall * 0.76 + 0.08;
-  cradle.rotation.z = -Math.PI * 0.22;
-  const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.105, 1), orbMat);
-  orb.position.y = tall * 0.76 + 0.11;
+  // 法杖沿握拳拇指-小指轴（+Z）对齐，握持点落在 (0,0,0)：待机斜举不插地，施法时随手腕自然直指苍穹！
+  const topLen = tall * 0.64;
+  const botLen = tall * 0.36;
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.031, tall, 8).rotateX(Math.PI * 0.5), wood);
+  shaft.position.z = (topLen - botLen) * 0.5;
+  const gripWrap = new THREE.Mesh(new THREE.CylinderGeometry(0.033, 0.033, 0.22, 8).rotateX(Math.PI * 0.5), gold);
+  const cradle = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.026, 8, 18, Math.PI * 1.45), gold);
+  cradle.position.z = topLen + 0.09;
+  cradle.rotation.set(Math.PI * 0.5, 0, -Math.PI * 0.22);
+  const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.102, 1), orbMat);
+  orb.position.z = topLen + 0.12;
 
-  g.add(shaft, cradle, orb);
-  g.rotation.set(0.32, 0, 0);
+  g.add(shaft, gripWrap, cradle, orb);
+  g.userData.orbZ = topLen + 0.12;
+  g.rotation.set(-0.56, 0, 0);
   return g;
 }
 
 function buildBowMesh() {
   const g = new THREE.Group();
-  const limbMat = makeWeaponMat(0x2e2348, 0.72, 0.32, 0x5c2c9e, 0.28);
-  const gold = makeWeaponMat(0xdcb462, 0.86, 0.26);
-  const stringMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7be8ff).multiplyScalar(1.45), toneMapped: false });
+  const limbMat = makeWeaponMat(0x3a2660, 0.72, 0.28, 0x6b32b8, 0.34);
+  const gold = makeWeaponMat(0xe5bc68, 0.86, 0.24);
+  const stringMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7be8ff).multiplyScalar(1.5), toneMapped: false });
 
-  const arc = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.028, 8, 22, Math.PI * 0.88), limbMat);
-  arc.rotation.y = Math.PI * 0.5;
-  arc.rotation.z = Math.PI * 0.56;
-  arc.position.z = -0.26;
-  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.24, 8), gold);
-  grip.position.z = 0.38;
-  const bowString = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 1.24, 6), stringMat);
-  bowString.position.z = -0.08;
+  // 精确几何：弓把严格居中于 (0,0,0) 紧贴左手掌心，弓身向 +Z 前拱、两端金饰弓梢向后收束，光弦精准连接上下弓梢
+  const R = 0.62;
+  const arcAngle = Math.PI * 0.86;
+  const half = arcAngle * 0.5;
+  const tipY = R * Math.sin(half);
+  const tipZ = -R * (1 - Math.cos(half));
 
-  g.add(arc, grip, bowString);
-  g.position.set(0.04, 0.0, 0.02);
+  const arcWrap = new THREE.Group();
+  const arc = new THREE.Mesh(new THREE.TorusGeometry(R, 0.032, 8, 24, arcAngle), limbMat);
+  arc.rotation.z = -half;
+  arcWrap.add(arc);
+  arcWrap.rotation.y = -Math.PI * 0.5;
+  arcWrap.position.z = -R;
+
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.22, 8), gold);
+  const topTip = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), gold);
+  topTip.position.set(0, tipY, tipZ);
+  const botTip = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), gold);
+  botTip.position.set(0, -tipY, tipZ);
+  const bowString = new THREE.Mesh(new THREE.CylinderGeometry(0.010, 0.010, tipY * 2, 6), stringMat);
+  bowString.position.z = tipZ;
+
+  g.add(arcWrap, grip, topTip, botTip, bowString);
+  g.rotation.set(-0.14, 0.28, 0.08);
   return g;
 }
 
 /**
- * 为 9 位传奇英雄按真实手掌骨骼挂接标志性 PBR+HDR 武器/盾牌，附带柔和附魔微光，随动作骨骼同步挥舞。
+ * 为 9 位传奇英雄按实测手掌中心与前臂骨骼挂接标志性 PBR+HDR 武器/盾牌，附带柔和附魔微光，随动作骨骼精准握持。
  */
 export function attachHeroWeapons(model, heroKey, glowTex = null) {
   const map = HERO_HAND_BONES[heroKey];
   if (!map || !model) return;
   const rBone = map.r ? model.getObjectByName(map.r) : null;
   const lBone = map.l ? model.getObjectByName(map.l) : null;
+  const lArmBone = map.lArm ? model.getObjectByName(map.lArm) : null;
 
   const markMesh = obj => {
     obj.traverse(o => {
@@ -1002,6 +1023,12 @@ export function attachHeroWeapons(model, heroKey, glowTex = null) {
       o.frustumCulled = false;
     });
     return obj;
+  };
+
+  const mountAt = (bone, offset, obj) => {
+    if (!bone) return;
+    if (Array.isArray(offset)) obj.position.set(offset[0], offset[1], offset[2]);
+    bone.add(markMesh(obj));
   };
 
   const addEnchantHalo = (parent, colorHex, x, y, z, scale = 0.42) => {
@@ -1022,65 +1049,69 @@ export function attachHeroWeapons(model, heroKey, glowTex = null) {
 
   if (heroKey === 'turalyon') {
     if (rBone) {
-      const sw = markMesh(buildSwordMesh({ length: 1.32, width: 0.12, glowColor: 0xffd86b }));
-      addEnchantHalo(sw, 0xffd86b, 0, 0, 0.85, 0.50);
-      rBone.add(sw);
+      const sw = buildSwordMesh({ length: 1.30, width: 0.118, glowColor: 0xffd86b });
+      addEnchantHalo(sw, 0xffd86b, 0, 0, 0.85, 0.48);
+      mountAt(rBone, map.rPalm, sw);
     }
-    if (lBone) lBone.add(markMesh(buildShieldMesh({ faceColor: 0x1e3a68, crestColor: 0xffd86b })));
+    if (lArmBone) {
+      mountAt(lArmBone, map.lShield, buildShieldMesh({ faceColor: 0x1e3a68, crestColor: 0xffd86b }));
+    }
   } else if (heroKey === 'liadrin') {
     if (rBone) {
-      const sw = markMesh(buildSwordMesh({ length: 1.24, width: 0.105, guardColor: 0xe0a042, glowColor: 0xff6b52 }));
-      addEnchantHalo(sw, 0xff6b52, 0, 0, 0.80, 0.44);
-      rBone.add(sw);
+      const sw = buildSwordMesh({ length: 1.22, width: 0.102, guardColor: 0xe0a042, glowColor: 0xff6b52 });
+      addEnchantHalo(sw, 0xff6b52, 0, 0, 0.78, 0.44);
+      mountAt(rBone, map.rPalm, sw);
     }
-    if (lBone) lBone.add(markMesh(buildShieldMesh({ faceColor: 0x5c141d, trimColor: 0xe2ae52, crestColor: 0xff7852 })));
+    if (lArmBone) {
+      mountAt(lArmBone, map.lShield, buildShieldMesh({ faceColor: 0x5c141d, trimColor: 0xe2ae52, crestColor: 0xff7852 }));
+    }
   } else if (heroKey === 'arator') {
     if (rBone) {
-      const sw = markMesh(buildSwordMesh({ length: 1.56, width: 0.135, glowColor: 0xffe27a }));
-      addEnchantHalo(sw, 0xffe27a, 0, 0, 0.98, 0.56);
-      rBone.add(sw);
+      const sw = buildSwordMesh({ length: 1.54, width: 0.132, glowColor: 0xffe27a });
+      addEnchantHalo(sw, 0xffe27a, 0, 0, 0.96, 0.54);
+      mountAt(rBone, map.rPalm, sw);
     }
   } else if (heroKey === 'valeera') {
     if (rBone) {
-      const d1 = markMesh(buildDaggerMesh(0xff4268));
-      addEnchantHalo(d1, 0xff4268, 0, 0, 0.50, 0.34);
-      rBone.add(d1);
+      const d1 = buildDaggerMesh(0xff4268);
+      addEnchantHalo(d1, 0xff4268, 0, 0, 0.48, 0.32);
+      mountAt(rBone, map.rPalm, d1);
     }
     if (lBone) {
-      const off = markMesh(buildDaggerMesh(0x4cf098));
-      addEnchantHalo(off, 0x4cf098, 0, 0, 0.50, 0.34);
-      off.rotation.y = Math.PI;
-      lBone.add(off);
+      const off = buildDaggerMesh(0x4cf098);
+      addEnchantHalo(off, 0x4cf098, 0, 0, 0.48, 0.32);
+      off.rotation.set(0.08, Math.PI, -0.08);
+      mountAt(lBone, map.lPalm, off);
     }
   } else if (heroKey === 'thrall') {
     if (rBone) {
-      const hm = markMesh(buildHammerMesh());
-      addEnchantHalo(hm, 0x52d6ff, 0, 0, 0.78, 0.52);
-      rBone.add(hm);
+      const hm = buildHammerMesh();
+      addEnchantHalo(hm, 0x52d6ff, 0, 0, 0.74, 0.50);
+      mountAt(rBone, map.rPalm, hm);
     }
   } else if (heroKey === 'khadgar') {
     if (rBone) {
-      const st = markMesh(buildStaffMesh({ shaftColor: 0x3b2c26, orbColor: 0xb47cff, tall: 2.0 }));
-      addEnchantHalo(st, 0xb47cff, 0, 1.63, 0, 0.62);
-      rBone.add(st);
+      const st = buildStaffMesh({ shaftColor: 0x3b2c26, orbColor: 0xb47cff, tall: 1.98 });
+      addEnchantHalo(st, 0xb47cff, 0, 0, st.userData.orbZ, 0.60);
+      mountAt(rBone, map.rPalm, st);
     }
   } else if (heroKey === 'alleria') {
     if (lBone) {
-      const bw = markMesh(buildBowMesh());
-      addEnchantHalo(bw, 0x7be8ff, 0, 0, 0.35, 0.42);
-      lBone.add(bw);
+      const bw = buildBowMesh();
+      addEnchantHalo(bw, 0x7be8ff, 0, 0, -0.10, 0.42);
+      mountAt(lBone, map.lPalm, bw);
     }
   } else if (heroKey === 'tyrande') {
     if (rBone) {
-      const st = markMesh(buildStaffMesh({ shaftColor: 0x3d4b58, headColor: 0xdbe8f8, orbColor: 0x62f2b4, tall: 2.05 }));
-      addEnchantHalo(st, 0x62f2b4, 0, 1.66, 0, 0.60);
-      rBone.add(st);
+      const st = buildStaffMesh({ shaftColor: 0x3d4b58, headColor: 0xdbe8f8, orbColor: 0x62f2b4, tall: 2.02 });
+      addEnchantHalo(st, 0x62f2b4, 0, 0, st.userData.orbZ, 0.58);
+      mountAt(rBone, map.rPalm, st);
     }
   } else if (heroKey === 'velen') {
     if (rBone) {
-      const st = markMesh(buildStaffMesh({ shaftColor: 0x665848, headColor: 0xf4d27c, orbColor: 0xfff2b2, tall: 2.15 }));
-      addEnchantHalo(st, 0xfff2b2, 0, 1.74, 0, 0.64);
-      rBone.add(st);
+      const st = buildStaffMesh({ shaftColor: 0x665848, headColor: 0xf4d27c, orbColor: 0xfff2b2, tall: 2.12 });
+      addEnchantHalo(st, 0xfff2b2, 0, 0, st.userData.orbZ, 0.62);
+      mountAt(rBone, map.rPalm, st);
     }
   }
 }

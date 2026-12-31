@@ -12,7 +12,7 @@ import {
   attachHeroWeapons,
   createBurstAndScorchVfx,
   createBossSignatureVfx,
-} from './visual-fx.js?v=4';
+} from './visual-fx.js?v=5';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -863,6 +863,19 @@ function createSpectralEcho(gltf, glowTex) {
   aura.position.y = 1.6;
   aura.scale.set(5.2, 5.2, 1);
   root.add(model, aura);
+  if (gltf.animations?.length) {
+    const mixer = new THREE.AnimationMixer(model);
+    const clip = gltf.animations.find(a => a.name === 'CastReady')
+      || gltf.animations.find(a => a.name === 'Stand')
+      || gltf.animations[0];
+    if (clip) {
+      const act = mixer.clipAction(clip);
+      act.setLoop(THREE.LoopRepeat);
+      act.play();
+      mixer.update(Math.random() * 2.0);
+    }
+    root.userData.mixer = mixer;
+  }
   return root;
 }
 
@@ -1153,8 +1166,11 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
        diffuseColor.a = clamp(0.46 + pFres * 0.52 + pSmoke * 0.08, 0.42, 0.94);`
     );
   };
-  const cloneActors = Array.from({ length: 4 }, () => {
+  const cloneActors = Array.from({ length: 4 }, (_, cIdx) => {
     const g = new THREE.Group();
+    let mixer = null;
+    const actions = {};
+    let curAct = null;
     if (bossGltf) {
       const m = SkeletonUtils.clone(bossGltf.scene);
       m.updateMatrixWorld(true);
@@ -1171,7 +1187,28 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
         o.renderOrder = 5;
       });
       g.add(m);
+      if (bossGltf.animations?.length) {
+        mixer = new THREE.AnimationMixer(m);
+        for (const clip of bossGltf.animations) actions[clip.name] = mixer.clipAction(clip);
+        curAct = actions.CastReady || actions.Stand || Object.values(actions)[0];
+        if (curAct) {
+          curAct.setLoop(THREE.LoopRepeat);
+          curAct.play();
+          mixer.update(cIdx * 0.45);
+        }
+      }
     }
+    const play = (name) => {
+      const pick = actions[name] || actions.CastReady || actions.Stand || Object.values(actions)[0];
+      if (!pick || pick === curAct) return;
+      pick.reset();
+      pick.enabled = true;
+      pick.setLoop(name === 'Cast' ? THREE.LoopOnce : THREE.LoopRepeat);
+      pick.clampWhenFinished = name === 'Cast';
+      pick.play();
+      if (curAct) curAct.crossFadeTo(pick, 0.18, false);
+      curAct = pick;
+    };
     const baseRing = new THREE.Mesh(
       new THREE.RingGeometry(2.6, 3.2, 32).rotateX(-Math.PI / 2),
       new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false })
@@ -1185,7 +1222,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     g.add(baseRing, aura);
     g.visible = false;
     root.add(g);
-    return { g, baseRing, aura };
+    return { g, baseRing, aura, mixer, play };
   });
 
   // 高精暴雪虚空激光束（内芯纤细亮白紫核心 + 外层半透明流光虚空鞘 + 地面预警通道 + 发射/命中辉光球，彻底告别粗糙粗粉柱）
@@ -1405,7 +1442,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
 
   return {
     root,
-    update(simTime, poses, realm) {
+    update(simTime, poses, realm, animDt = 0.016) {
       const slotIdx = isDemo ? Math.floor(simTime / 20000) : -1;
       const slotMeta = isDemo ? D.demoMeta?.slots?.[slotIdx] : null;
 
@@ -1556,6 +1593,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
             const handZ = cdef.z + Math.cos(ang) * 2.2;
 
             if (simTime >= cfg.aimStart && simTime < cfg.fireStart) {
+              ca.play?.('CastReady');
               const isLocked = simTime >= cfg.lockAt;
               eb.laneMat.uniforms.uColor.value.setHex(isLocked ? 0xff9f1c : 0xff4d79);
               eb.aimMat.color.setHex(isLocked ? 0xffd166 : 0xff5a87);
@@ -1566,6 +1604,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
               eb.muzzle.position.set(handX, 2.2, handZ);
               eb.muzzle.scale.setScalar(isLocked ? 4.2 : 3.2);
             } else if (simTime >= cfg.fireStart && simTime <= cfg.fireEnd) {
+              ca.play?.('Cast');
               eb.laneMat.uniforms.uColor.value.setHex(0xff4d79);
               placeBeam(eb.laneMesh, handX, handZ, ex, ez, 0.10, 1.25, 1.0);
               placeBeam(eb.sheathMesh, handX, handZ, ex, ez, 2.3, 1.05, 1.05);
@@ -1573,10 +1612,14 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
               eb.muzzle.visible = true;
               eb.muzzle.position.set(handX, 2.3, handZ);
               eb.muzzle.scale.setScalar(5.0);
+            } else {
+              ca.play?.('CastReady');
             }
           } else {
             ca.g.rotation.y = Math.atan2(-cdef.x, -cdef.z);
+            ca.play?.('CastReady');
           }
+          ca.mixer?.update(animDt);
         }
       }
 
@@ -1881,17 +1924,21 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     for (const clip of gltf.animations || []) actions[clip.name] = mixer.clipAction(clip);
     let cur = null;
     const play = (name) => {
-      const pick = actions[name] || actions.Stand || Object.values(actions)[0];
+      const pick = actions[name] || actions.CastReady || actions.Attack || actions.Stand || Object.values(actions)[0];
       if (!pick || pick === cur) return;
-      if (cur) cur.fadeOut(0.16);
-      pick.reset().fadeIn(0.16).play();
+      pick.reset();
+      pick.enabled = true;
       pick.setLoop(THREE.LoopRepeat);
+      pick.play();
+      if (cur) cur.crossFadeTo(pick, 0.18, false);
+      else pick.fadeIn(0.18);
       cur = pick;
     };
-    play('Stand');
+    play(actions.CastReady ? 'CastReady' : (actions.Attack ? 'Attack' : 'Stand'));
+    mixer.update((slotIdx * 0.63) % 2.4);
     g.visible = false;
     root.add(g);
-    entry = { g, model, ring, mixer, play, gltf, baseH: targetH || 4.2 };
+    entry = { g, model, ring, mixer, actions, play, gltf, baseH: targetH || 4.2, baseScale: sc, baseY: -box.min.y * sc };
     creaturePool[slotIdx] = entry;
     return entry;
   }
@@ -2135,16 +2182,19 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         } else if (item.kind === 'echo' && piEcho < echoProps.length) {
           const e = echoProps[piEcho++];
           e.visible = true;
-          e.position.set(px, 0, pz);
+          e.position.set(px, 0.08 * Math.sin(tSec * 2.6 + piEcho), pz);
           e.rotation.y = item.yaw ?? Math.atan2(-px, -pz);
+          e.userData?.mixer?.update(paused ? dtSec * 0.25 : dtSec);
         } else if ((item.kind === 'wraith' || item.kind === 'star' || item.kind === 'add') && piWraith < wraithProps.length) {
           const col = item.color ?? (item.kind === 'star' ? 0xffd566 : 0xa855f7);
           const isMovingProp = item.xEnd != null && Math.hypot(item.xEnd - item.x, (item.zEnd ?? item.z) - item.z) > 0.3;
           const addSpec = (item.kind !== 'star' && typeof getAddGltf === 'function') ? getAddGltf(item.modelKey, rad) : null;
           if (addSpec?.gltf) {
-            const cr = getCreatureSlot(piWraith++, addSpec.gltf, addSpec.h || rad * 2.2, col);
+            const slotNum = piWraith++;
+            const cr = getCreatureSlot(slotNum, addSpec.gltf, addSpec.h || rad * 2.2, col);
             cr.g.visible = true;
-            cr.g.position.set(px, item.y ?? 0, pz);
+            const hover = 0.08 * Math.sin(tSec * 2.4 + slotNum * 1.3);
+            cr.g.position.set(px, (item.y ?? 0) + (isMovingProp ? 0 : hover), pz);
             cr.ring.material.color.setHex(col);
             cr.ring.scale.setScalar(clamp(rad * 0.72, 0.75, 1.8));
             if (isMovingProp) {
@@ -2162,7 +2212,11 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
                 }
               }
               cr.g.rotation.y = faceYaw;
-              cr.play('Stand');
+              // 驻场小怪保持持续攻击/蓄力动作与微幅呼吸，杜绝站桩僵直
+              const combatAnim = cr.actions?.Attack ? 'Attack' : (cr.actions?.CastReady ? 'CastReady' : 'Stand');
+              cr.play(paused ? 'Stand' : combatAnim);
+              const breath = 1 + 0.018 * Math.sin(tSec * 2.8 + slotNum * 1.1);
+              cr.model.scale.set(cr.baseScale, cr.baseScale * breath, cr.baseScale);
             }
             cr.mixer.update(paused ? dtSec * 0.25 : dtSec);
           } else {
@@ -2690,12 +2744,19 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
         sw.wowNode.visible = on;
       }
     },
-    syncColors() {
-      // 动态区分“飞行弹道”（柔化路径光带）与“持续光束/激光”（完整饱满能量束）
+    syncColors(dt = 0) {
+      // 动态区分“飞行弹道”（柔化路径光带）与“持续光束/激光”（完整饱满能量束），并推进残影骨骼动画
       for (const item of items) {
         if (!item.root.visible || !item.beamMat) continue;
         const flying = Boolean(item.orbMesh?.visible || item.forkMesh?.visible);
         item.beamMat.uniforms.uMode.value = flying ? 1.0 : 0.0;
+      }
+      if (dt > 0) {
+        for (const sw of swappedGroups) {
+          if (sw.wowNode.visible && sw.wowNode.userData?.mixer) {
+            sw.wowNode.userData.mixer.update(dt);
+          }
+        }
       }
     },
     dispose() {
@@ -3129,26 +3190,42 @@ export async function attachPtrReal3dSkin({
 
     const mixer = new THREE.AnimationMixer(model);
     const actions = {};
-    for (const clip of gltf.animations) actions[clip.name] = mixer.clipAction(clip);
+    const clipDurs = {};
+    for (const clip of gltf.animations) {
+      actions[clip.name] = mixer.clipAction(clip);
+      clipDurs[clip.name] = Math.max(0.35, clip.duration || 1.0);
+    }
     let curName = null, curAct = null, lastSwitch = -999;
+    let oneShotEnd = -1, oneShotReturn = 'Stand', oneShotActive = false;
 
-    function setAnim(name, nowSec, force = false, timeScale = 1.0) {
-      const pick = actions[name]
+    function resolvePick(name) {
+      return actions[name]
         || (name === 'Cast' ? actions.CastReady : null)
+        || (name === 'CastReady' ? actions.Cast : null)
         || actions.Stand
         || Object.values(actions)[0];
+    }
+
+    function setAnim(name, nowSec, force = false, timeScale = 1.0) {
+      const pick = resolvePick(name);
       if (!pick) return;
+      // 正在播放单次攻击/施法收招时，除非死亡/奔跑/强制打断，否则让本次动作平滑完整演完
+      if (oneShotActive && !force && name !== 'Death' && name !== 'Run' && nowSec < oneShotEnd) {
+        oneShotReturn = name;
+        return;
+      }
+      if (name === 'Death' || name === 'Run' || force) oneShotActive = false;
       if (name === curName && pick === curAct) {
         pick.timeScale = timeScale;
         return;
       }
-      if (!force && nowSec - lastSwitch < 0.24 && name !== 'Death' && name !== 'Run') return;
+      if (!force && nowSec - lastSwitch < 0.22 && name !== 'Death' && name !== 'Run') return;
       if (pick === curAct) {
         curName = name;
         pick.timeScale = timeScale;
         return;
       }
-      const fadeDur = (name === 'Death' || force) ? 0.08 : 0.20;
+      const fadeDur = name === 'Death' ? 0.10 : force ? 0.14 : 0.22;
       pick.reset();
       pick.enabled = true;
       pick.timeScale = timeScale;
@@ -3157,10 +3234,12 @@ export async function attachPtrReal3dSkin({
         pick.clampWhenFinished = true;
       } else {
         pick.setLoop(THREE.LoopRepeat);
+        pick.clampWhenFinished = false;
       }
       pick.play();
+      // 严禁传 warp=true：不同步长动作间拉伸 timeScale 会造成突兀的慢动作-骤停-加速感
       if (curAct && curAct !== pick) {
-        curAct.crossFadeTo(pick, fadeDur, name !== 'Death');
+        curAct.crossFadeTo(pick, fadeDur, false);
       } else {
         pick.fadeIn(fadeDur);
       }
@@ -3168,13 +3247,49 @@ export async function attachPtrReal3dSkin({
       curName = name;
       lastSwitch = nowSec;
     }
+
+    function triggerOneShot(name, returnTo, nowSec, timeScale = 1.0) {
+      const pick = resolvePick(name);
+      if (!pick) return false;
+      const actualName = pick.getClip().name;
+      const dur = (clipDurs[actualName] || 1.0) / Math.max(0.4, timeScale);
+      const fadeDur = 0.16;
+      pick.reset();
+      pick.enabled = true;
+      pick.timeScale = timeScale;
+      pick.setLoop(THREE.LoopOnce);
+      pick.clampWhenFinished = true;
+      pick.play();
+      if (curAct && curAct !== pick) {
+        curAct.crossFadeTo(pick, fadeDur, false);
+      } else {
+        pick.fadeIn(fadeDur);
+      }
+      curAct = pick;
+      curName = actualName;
+      lastSwitch = nowSec;
+      oneShotActive = true;
+      oneShotReturn = returnTo || 'Stand';
+      oneShotEnd = nowSec + Math.max(0.28, dur - 0.18);
+      return true;
+    }
+
+    function tickOneShot(nowSec) {
+      if (oneShotActive && nowSec >= oneShotEnd) {
+        oneShotActive = false;
+        setAnim(oneShotReturn, nowSec, true, 1.0);
+      }
+    }
+
     setAnim('Stand', 0, true, 1.0);
     root.visible = false;
     skinRoot.add(root);
     const actor = {
-      root, model, mixer, setAnim, targetHeight,
+      root, model, mixer, actions, clipDurs, setAnim, triggerOneShot, tickOneShot,
+      targetHeight, baseScale: scale, baseModelY: -box.min.y * scale - sinkY,
       smoothYaw: null, lastMoveYaw: null, isRunning: false,
       lastPos: new THREE.Vector3(), hasLast: false, smoothSpeed: 0,
+      nextActionAt: -1,
     };
     createdActors.push(actor);
     return actor;
@@ -3352,7 +3467,7 @@ export async function attachPtrReal3dSkin({
     const realDt = clamp(dt || 0.016, 0, 0.08);
     elapsedSec += realDt;
     vfxTime.value = elapsedSec;
-    mechVfx.syncColors();
+    mechVfx.syncColors(realDt);
     ambientMotes.update(realDt);
     arenaVista.update(elapsedSec);
     if (opts.shadows !== undefined) lighting.setShadows(opts.shadows);
@@ -3383,13 +3498,13 @@ export async function attachPtrReal3dSkin({
     if (simDeltaMs > 0.5) simStallSec = 0;
     else simStallSec += realDt;
     const explicitPaused = Boolean(opts.paused) && !opts.heroMoving;
-    const simPaused = explicitPaused || (simStallSec > 0.14 && !opts.heroMoving);
-    const simAdvancing = (simDeltaMs > 0.5 || !simPaused) && !explicitPaused;
-    const animDt = simJumped ? 0.08 : simAdvancing ? realDt : realDt * 0.35;
+    const simPaused = explicitPaused || (simStallSec > 0.35 && !opts.heroMoving);
+    // 播放中骨骼动画始终按全速 realDt 推进，绝不因音频时钟步进间隙降速或冻结！
+    const animDt = simJumped ? 0.08 : explicitPaused ? realDt * 0.22 : realDt;
     const simDtSec = clamp(simDeltaMs * 0.001, 0.008, 0.16);
-    const playRateRatio = clamp(simDeltaMs / Math.max(1, realDt * 1000), 0.35, 1.5);
+    const playRateRatio = clamp(simDeltaMs / Math.max(1, realDt * 1000), 0.55, 1.45);
     lastSimTime = simTime;
-    const yawLerp = simJumped ? 1 : 1 - Math.exp(-realDt * 18);
+    const yawLerp = simJumped ? 1 : 1 - Math.exp(-realDt * 14);
 
     contacts.mesh.count = 0;
 
@@ -3398,8 +3513,8 @@ export async function attachPtrReal3dSkin({
     const bossAction = resolveBossActionState(D, simTime, bossNpc?.root?.position, opts.poses, simChoreo);
     const realm2903 = resolve2903RealmState(D, simTime);
     simProps.update(simChoreo, elapsedSec, bossNpc?.root?.position);
-    boss2903Vfx.update(simTime, opts.poses, realm2903);
-    genericDemoVfx.update(simTime, opts.poses, animDt, simPaused);
+    boss2903Vfx.update(simTime, opts.poses, realm2903, animDt);
+    genericDemoVfx.update(simTime, opts.poses, animDt, explicitPaused);
 
     // 同步首领与小怪
     const activeNpcs = new Set();
@@ -3456,7 +3571,7 @@ export async function attachPtrReal3dSkin({
       } else if (simPaused) {
         actor.smoothSpeed *= Math.exp(-realDt * 14);
       }
-      if (actor.isRunning) { if (actor.smoothSpeed < 0.35) actor.isRunning = false; }
+      if (actor.isRunning) { if (actor.smoothSpeed < 0.25) actor.isRunning = false; }
       else { if (actor.smoothSpeed > 0.65) actor.isRunning = true; }
 
       const casterId = g.index === 0 ? 0 : 30 + g.index;
@@ -3485,23 +3600,49 @@ export async function attachPtrReal3dSkin({
       actor.lastPos.copy(g.root.position);
       actor.hasLast = true;
 
-      const desiredAnim = isDead
-        ? 'Death'
-        : isImpact
-          ? 'Attack'
-          : (actor.isRunning && !forceBossFace)
-            ? 'Run'
-            : isCasting
-              ? 'Cast'
-              : actor.isRunning
-                ? 'Run'
-                : 'Stand';
-      const bossAnimRate = isImpact
-        ? 1.15
-        : desiredAnim === 'Run'
-          ? clamp(0.55 + actor.smoothSpeed * 0.12, 0.55, 1.45)
-          : 1.0;
-      actor.setAnim(desiredAnim, elapsedSec, isDead || isImpact, bossAnimRate);
+      // 首领与小怪采用连贯状态机：读条用无缝循环 CastReady、释放/重击用单次完整 Cast/Attack、
+      // 战斗待机期间定时平砍或保持浮空蓄力，杜绝站桩雕像和循环跳帧。
+      const isCasterBoss = g.index === 0 && (D.key === 2909 || D.key === 2906);
+      const bossIdleAnim = isCasterBoss && actor.actions?.CastReady ? 'CastReady' : 'Stand';
+      actor.tickOneShot(elapsedSec);
+      if (isDead) {
+        actor.setAnim('Death', elapsedSec, true, 1.0);
+        actor.model.scale.setScalar(actor.baseScale);
+      } else if (isImpact && elapsedSec - (actor._lastImpactAnimAt ?? -9) > 0.85) {
+        actor._lastImpactAnimAt = elapsedSec;
+        const hitClip = (isCasterBoss && actor.actions?.Cast) ? 'Cast' : 'Attack';
+        actor.triggerOneShot(hitClip, bossIdleAnim, elapsedSec, 1.05);
+      } else if (actor.isRunning && !forceBossFace) {
+        const runRate = clamp(0.62 + actor.smoothSpeed * 0.11, 0.62, 1.40);
+        actor.setAnim('Run', elapsedSec, false, runRate);
+      } else if (isCasting) {
+        // 读条蓄力期用无缝循环 CastReady，绝不用一次性 Cast 硬循环
+        actor.setAnim(actor.actions?.CastReady ? 'CastReady' : 'Cast', elapsedSec, false, 1.0);
+      } else if (actor.isRunning) {
+        const runRate = clamp(0.62 + actor.smoothSpeed * 0.11, 0.62, 1.40);
+        actor.setAnim('Run', elapsedSec, false, runRate);
+      } else if (!explicitPaused) {
+        // 实战交战期：首领和小怪按自然攻速周期穿插完整平砍/施法，避免长达数秒僵立不动
+        if (actor.nextActionAt < 0) actor.nextActionAt = elapsedSec + 1.1 + (g.index * 0.47) % 1.4;
+        if (elapsedSec >= actor.nextActionAt) {
+          const swingClip = (isCasterBoss && actor.actions?.Cast) ? 'Cast' : (actor.actions?.Attack ? 'Attack' : bossIdleAnim);
+          const cadence = g.index === 0 ? (isCasterBoss ? 3.2 : 2.35) : 2.25;
+          actor.nextActionAt = elapsedSec + cadence + ((g.index * 0.37) % 0.65);
+          if (swingClip !== bossIdleAnim) {
+            actor.triggerOneShot(swingClip, bossIdleAnim, elapsedSec, 0.96);
+          } else {
+            actor.setAnim(bossIdleAnim, elapsedSec, false, 1.0);
+          }
+        } else {
+          actor.setAnim(bossIdleAnim, elapsedSec, false, 1.0);
+        }
+      } else {
+        actor.setAnim(bossIdleAnim, elapsedSec, false, 1.0);
+      }
+      if (!isDead) {
+        const breath = 1 + 0.014 * Math.sin(elapsedSec * 2.4 + g.index * 1.1);
+        actor.model.scale.set(actor.baseScale, actor.baseScale * breath, actor.baseScale);
+      }
       actor.mixer.update(animDt);
       if (g.index === 0) {
         bossCastAura.update(realDt, !isDead && isCasting, g.root.position.x, g.root.position.y, g.root.position.z, actor.ringRadius, actor.targetHeight);
@@ -3640,8 +3781,8 @@ export async function attachPtrReal3dSkin({
             s.actor.smoothSpeed += (poseSpd * Math.min(1.0, playRateRatio) - s.actor.smoothSpeed) * 0.25;
           }
         }
-        if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.28 || explicitPaused) s.actor.isRunning = false; }
-        else { if (s.actor.smoothSpeed > 0.50 && !explicitPaused) s.actor.isRunning = true; }
+        if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.22 || explicitPaused) s.actor.isRunning = false; }
+        else { if (s.actor.smoothSpeed > 0.60 && !explicitPaused) s.actor.isRunning = true; }
         const tYaw = (s.actor.isRunning && s.actor.lastMoveYaw !== null)
           ? s.actor.lastMoveYaw
           : s.root.rotation.y;
@@ -3653,53 +3794,61 @@ export async function attachPtrReal3dSkin({
       s.actor.lastPos.copy(s.root.position);
       s.actor.hasLast = true;
 
+      s.actor.tickOneShot(elapsedSec);
       if (isDead) {
         s.actor.isRunning = false;
         s.actor.setAnim('Death', elapsedSec, true, 1.0);
+        s.actor.model.scale.setScalar(s.actor.baseScale);
       } else {
         if (isPlayer) {
           if (s.actor.isRunning) { if (s.actor.smoothSpeed < 0.45) s.actor.isRunning = false; }
           else { if (s.actor.smoothSpeed > 0.75) s.actor.isRunning = true; }
         }
         if (s.actor.isRunning) {
-          const runRate = clamp(0.48 + s.actor.smoothSpeed * 0.13, 0.52, 1.45);
+          const runRate = clamp(0.58 + s.actor.smoothSpeed * 0.12, 0.62, 1.45);
           s.actor.setAnim('Run', elapsedSec, false, runRate);
         } else if (explicitPaused || (isPlayer && !playerAttacking)) {
           s.actor.setAnim('Stand', elapsedSec, false, 1.0);
         } else if (s.role <= 1) {
-          // 坦克/近战仅在真实近战攻击距离内错峰挥击，远离首领（笼外待命/换坦撤出/首领升空）自然切 Stand，绝不隔空狂砍！
+          // 坦克/近战在有效攻击距离内按完整单次挥击节奏连贯出招，绝不中途打断或生硬跳回待机
           const dBoss = bossGrounded ? Math.hypot(s.root.position.x - bossPos3.x, s.root.position.z - bossPos3.z) : Infinity;
           let inMelee = dBoss <= bossMeleeReach;
           if (!inMelee && activeHostiles.length) {
             for (const hp of activeHostiles) {
-              if (Math.hypot(s.root.position.x - hp.x, s.root.position.z - hp.z) <= 5.8) { inMelee = true; break; }
+              if (Math.hypot(s.root.position.x - hp.x, s.root.position.z - hp.z) <= 6.2) { inMelee = true; break; }
             }
           }
           if (inMelee) {
-            const phase = (elapsedSec + s.index * 0.53) % 1.85;
-            s.actor.setAnim(phase < 1.25 ? 'Attack' : 'Stand', elapsedSec, false, 0.95);
-            if (phase < 0.35 && elapsedSec - (s._lastVfxAt ?? -9) > 1.35) {
-              s._lastVfxAt = elapsedSec;
+            if (s.actor.nextActionAt < 0) s.actor.nextActionAt = elapsedSec + ((s.index * 0.31) % 1.15);
+            if (elapsedSec >= s.actor.nextActionAt) {
+              const rate = 0.88 + (s.index % 3) * 0.08;
+              const clipDur = (s.actor.clipDurs?.Attack || 1.0) / rate;
+              s.actor.triggerOneShot('Attack', 'Stand', elapsedSec, rate);
+              s.actor.nextActionAt = elapsedSec + clipDur + 0.18 + (s.index % 3) * 0.09;
               meleeHit = true;
               const yaw = s.actor.smoothYaw || 0;
               combatVfx.spawnSlash(
                 s.root.position.x + Math.sin(yaw) * 0.9, 1.35, s.root.position.z + Math.cos(yaw) * 0.9,
                 yaw, s.role === 0 ? 2.45 : 2.15, HERO_SLASH_COLORS[s.hKey] || 0x7be8ff, 0.32, 0.22
               );
+            } else {
+              s.actor.setAnim('Stand', elapsedSec, false, 1.0);
             }
           } else {
             s.actor.setAnim('Stand', elapsedSec, false, 1.0);
           }
         } else {
-          // 远程/治疗在射程内按人错峰交替「蓄力 CastReady → 释放 Cast/Attack」，首领倒地或非战期切 Stand
+          // 远程/治疗持续无缝 CastReady 蓄力，周期性完整演完一次 Cast/Attack 并发射弹道，平滑回落 CastReady
           const dBoss = bossAlive ? Math.hypot(s.root.position.x - bossPos3.x, s.root.position.z - bossPos3.z) : Infinity;
-          const inRange = dBoss <= 48 || activeHostiles.length > 0;
+          const inRange = dBoss <= 52 || activeHostiles.length > 0;
           if (inRange) {
-            const phase = (elapsedSec + s.index * 0.67) % 2.65;
-            const releaseAnim = s.hKey === 'alleria' ? 'Attack' : 'Cast';
-            s.actor.setAnim(phase < 1.7 ? 'CastReady' : releaseAnim, elapsedSec, false, 0.95);
-            if (phase >= 1.72 && phase < 2.15 && elapsedSec - (s._lastVfxAt ?? -9) > 2.05) {
-              s._lastVfxAt = elapsedSec;
+            if (s.actor.nextActionAt < 0) s.actor.nextActionAt = elapsedSec + 0.65 + ((s.index * 0.43) % 1.6);
+            if (elapsedSec >= s.actor.nextActionAt) {
+              const releaseAnim = s.hKey === 'alleria' ? 'Attack' : 'Cast';
+              const rate = 0.92 + (s.index % 3) * 0.06;
+              const clipDur = (s.actor.clipDurs?.[releaseAnim] || 1.0) / rate;
+              s.actor.triggerOneShot(releaseAnim, 'CastReady', elapsedSec, rate);
+              s.actor.nextActionAt = elapsedSec + clipDur + 1.15 + (s.index % 3) * 0.24;
               const isHeal = s.role === 3;
               if (isHeal) healHit = true;
               else meleeHit = true;
@@ -3711,18 +3860,25 @@ export async function attachPtrReal3dSkin({
                 s.root.position.x, 1.65, s.root.position.z,
                 tx, ty, tz, HERO_BOLT_COLORS[s.hKey] || 0xb084ff, 0.44
               );
+            } else {
+              s.actor.setAnim('CastReady', elapsedSec, false, 1.0);
             }
           } else {
             s.actor.setAnim('Stand', elapsedSec, false, 1.0);
           }
         }
+        // 细腻呼吸与战斗重心微晃，彻底消除 Stand 帧幅极小模型（图拉扬/泰兰德/瓦莉拉等）的静止塑料感
+        const breath = 1 + 0.015 * Math.sin(elapsedSec * 2.9 + s.index * 1.17);
+        s.actor.model.scale.set(s.actor.baseScale, s.actor.baseScale * breath, s.actor.baseScale);
       }
       s.actor.mixer.update(isPlayer ? realDt : animDt);
     }
 
-    // 同步 2905 泰坦火炮朝向
-    for (const c of cannonActors) {
+    // 同步 2905 泰坦火炮朝向与微幅充能脉动
+    for (let ci = 0; ci < cannonActors.length; ci++) {
+      const c = cannonActors[ci];
       if (c.entry.barrel) c.root.rotation.y = c.entry.barrel.rotation.y;
+      c.root.position.y = 0.2 + 0.06 * Math.sin(elapsedSec * 2.5 + ci * 1.4);
     }
 
     if (opts.target && opts.target.kind === 'npc' && opts.target.index === 0 && bossNpc?.root) {
