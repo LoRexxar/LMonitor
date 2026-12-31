@@ -16,7 +16,12 @@ import {
 import {
   attachPtrReal3dSkin,
   supportsReal3d
-} from './ptr-skin.js?v=20';
+} from './ptr-skin.js?v=21';
+import {
+  createHdrBloomComposer,
+  createAdaptiveQuality,
+  createCombatAudioEngine
+} from './visual-fx.js?v=4';
 
 const jobs = ['坦克', '近战', '远程', '治疗'];
 const saved = new Map();
@@ -107,6 +112,12 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
 
   const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   const camera = new T.PerspectiveCamera(48, 1, 0.8, 720);
+  const mobilePractice = matchMedia('(pointer: coarse)').matches || innerWidth < 768;
+  const bloomComposer = createHdrBloomComposer(renderer);
+  const adaptiveQuality = createAdaptiveQuality({ initialTier: mobilePractice ? 0 : 2 });
+  const combatAudio = createCombatAudioEngine({ enabled: true });
+  let practiceShake = 0;
+  let lastPracticeHp = 100;
   const keys = new Set(),
     stick = [0, 0];
 
@@ -232,6 +243,8 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
 
   signal.addEventListener('abort', () => {
     clear();
+    bloomComposer.dispose();
+    combatAudio.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
   }, { once: true });
@@ -239,8 +252,10 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
   function resize() {
     const w = Math.max(1, root.clientWidth),
       h = Math.max(1, root.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, style === 'real3d' ? 1.5 : 1.25));
+    const dpr = Math.min(window.devicePixelRatio || 1, style === 'real3d' ? 1.5 : 1.25);
+    renderer.setPixelRatio(dpr);
     renderer.setSize(w, h, false);
+    bloomComposer.setSize(w, h, dpr);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
   }
@@ -651,8 +666,9 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
       }
 
       if (skin?.enabled) {
-        skin.sync(dt, t, camera, {
+        const syncInfo = skin.sync(dt, t, camera, {
           highQuality: true,
+          shadows: adaptiveQuality.shadows,
           cutDepth: overview ? 0 : clamp(zoom, 9, 68),
           playerSlot: slot,
           playerAttacking: close,
@@ -667,9 +683,29 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
             radius: 1.48,
           },
         });
+        if (syncInfo?.impactTriggered) {
+          practiceShake = Math.max(practiceShake, 0.24);
+          combatAudio.playBossImpact();
+        } else if (syncInfo?.castStarted) {
+          combatAudio.playBossCast();
+        }
+      }
+      if (game.hp < lastPracticeHp - 1) {
+        practiceShake = Math.max(practiceShake, 0.26);
+        combatAudio.playPlayerHit();
+      }
+      lastPracticeHp = game.hp;
+      if (practiceShake > 0) {
+        practiceShake = Math.max(0, practiceShake - dt);
+        const m = 0.36 * (practiceShake / 0.26) * (practiceShake / 0.26);
+        camera.position.x += Math.sin(now * 0.09) * m;
+        camera.position.y += Math.cos(now * 0.12) * m * 0.7;
       }
 
-      renderer.render(scene, camera);
+      const useBloom = Boolean(skin?.enabled && adaptiveQuality.bloom);
+      const rStart = performance.now();
+      bloomComposer.render(scene, camera, { bloom: useBloom, bloomStrength: 0.32, exposure: 1.06 });
+      adaptiveQuality.sample(performance.now() - rStart);
 
       // 3D 目标定位标签
       const marker = el('.pt-marker'),
@@ -755,6 +791,7 @@ export async function mount(root, boss, level, index, highlight, exit, signal, o
   }
 
   on(root, 'click', e => {
+    combatAudio.unlock();
     const { job, key: actKey } = e.target.dataset;
     if (job != null) {
       role = +job;

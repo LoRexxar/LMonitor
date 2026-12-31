@@ -986,9 +986,9 @@ function buildBowMesh() {
 }
 
 /**
- * 为 9 位传奇英雄按真实手掌骨骼挂接标志性 PBR+HDR 武器/盾牌，随动作骨骼同步挥舞。
+ * 为 9 位传奇英雄按真实手掌骨骼挂接标志性 PBR+HDR 武器/盾牌，附带柔和附魔微光，随动作骨骼同步挥舞。
  */
-export function attachHeroWeapons(model, heroKey) {
+export function attachHeroWeapons(model, heroKey, glowTex = null) {
   const map = HERO_HAND_BONES[heroKey];
   if (!map || !model) return;
   const rBone = map.r ? model.getObjectByName(map.r) : null;
@@ -1004,31 +1004,84 @@ export function attachHeroWeapons(model, heroKey) {
     return obj;
   };
 
+  const addEnchantHalo = (parent, colorHex, x, y, z, scale = 0.42) => {
+    if (!glowTex || !parent) return;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex,
+      color: new THREE.Color(colorHex).multiplyScalar(1.35),
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    }));
+    sp.position.set(x, y, z);
+    sp.scale.setScalar(scale);
+    parent.add(sp);
+  };
+
   if (heroKey === 'turalyon') {
-    if (rBone) rBone.add(markMesh(buildSwordMesh({ length: 1.32, width: 0.12, glowColor: 0xffd86b })));
+    if (rBone) {
+      const sw = markMesh(buildSwordMesh({ length: 1.32, width: 0.12, glowColor: 0xffd86b }));
+      addEnchantHalo(sw, 0xffd86b, 0, 0, 0.85, 0.50);
+      rBone.add(sw);
+    }
     if (lBone) lBone.add(markMesh(buildShieldMesh({ faceColor: 0x1e3a68, crestColor: 0xffd86b })));
   } else if (heroKey === 'liadrin') {
-    if (rBone) rBone.add(markMesh(buildSwordMesh({ length: 1.24, width: 0.105, guardColor: 0xe0a042, glowColor: 0xff6b52 })));
+    if (rBone) {
+      const sw = markMesh(buildSwordMesh({ length: 1.24, width: 0.105, guardColor: 0xe0a042, glowColor: 0xff6b52 }));
+      addEnchantHalo(sw, 0xff6b52, 0, 0, 0.80, 0.44);
+      rBone.add(sw);
+    }
     if (lBone) lBone.add(markMesh(buildShieldMesh({ faceColor: 0x5c141d, trimColor: 0xe2ae52, crestColor: 0xff7852 })));
   } else if (heroKey === 'arator') {
-    if (rBone) rBone.add(markMesh(buildSwordMesh({ length: 1.56, width: 0.135, glowColor: 0xffe27a })));
+    if (rBone) {
+      const sw = markMesh(buildSwordMesh({ length: 1.56, width: 0.135, glowColor: 0xffe27a }));
+      addEnchantHalo(sw, 0xffe27a, 0, 0, 0.98, 0.56);
+      rBone.add(sw);
+    }
   } else if (heroKey === 'valeera') {
-    if (rBone) rBone.add(markMesh(buildDaggerMesh(0xff4268)));
+    if (rBone) {
+      const d1 = markMesh(buildDaggerMesh(0xff4268));
+      addEnchantHalo(d1, 0xff4268, 0, 0, 0.50, 0.34);
+      rBone.add(d1);
+    }
     if (lBone) {
       const off = markMesh(buildDaggerMesh(0x4cf098));
+      addEnchantHalo(off, 0x4cf098, 0, 0, 0.50, 0.34);
       off.rotation.y = Math.PI;
       lBone.add(off);
     }
   } else if (heroKey === 'thrall') {
-    if (rBone) rBone.add(markMesh(buildHammerMesh()));
+    if (rBone) {
+      const hm = markMesh(buildHammerMesh());
+      addEnchantHalo(hm, 0x52d6ff, 0, 0, 0.78, 0.52);
+      rBone.add(hm);
+    }
   } else if (heroKey === 'khadgar') {
-    if (rBone) rBone.add(markMesh(buildStaffMesh({ shaftColor: 0x3b2c26, orbColor: 0xb47cff, tall: 2.0 })));
+    if (rBone) {
+      const st = markMesh(buildStaffMesh({ shaftColor: 0x3b2c26, orbColor: 0xb47cff, tall: 2.0 }));
+      addEnchantHalo(st, 0xb47cff, 0, 1.63, 0, 0.62);
+      rBone.add(st);
+    }
   } else if (heroKey === 'alleria') {
-    if (lBone) lBone.add(markMesh(buildBowMesh()));
+    if (lBone) {
+      const bw = markMesh(buildBowMesh());
+      addEnchantHalo(bw, 0x7be8ff, 0, 0, 0.35, 0.42);
+      lBone.add(bw);
+    }
   } else if (heroKey === 'tyrande') {
-    if (rBone) rBone.add(markMesh(buildStaffMesh({ shaftColor: 0x3d4b58, headColor: 0xdbe8f8, orbColor: 0x62f2b4, tall: 2.05 })));
+    if (rBone) {
+      const st = markMesh(buildStaffMesh({ shaftColor: 0x3d4b58, headColor: 0xdbe8f8, orbColor: 0x62f2b4, tall: 2.05 }));
+      addEnchantHalo(st, 0x62f2b4, 0, 1.66, 0, 0.60);
+      rBone.add(st);
+    }
   } else if (heroKey === 'velen') {
-    if (rBone) rBone.add(markMesh(buildStaffMesh({ shaftColor: 0x665848, headColor: 0xf4d27c, orbColor: 0xfff2b2, tall: 2.15 })));
+    if (rBone) {
+      const st = markMesh(buildStaffMesh({ shaftColor: 0x665848, headColor: 0xf4d27c, orbColor: 0xfff2b2, tall: 2.15 }));
+      addEnchantHalo(st, 0xfff2b2, 0, 1.74, 0, 0.64);
+      rBone.add(st);
+    }
   }
 }
 
@@ -1355,4 +1408,300 @@ export function create2909XalatathSignatureVfx(timeUniform) {
   }
 
   return { root, triggerBladeSlash, update, dispose };
+}
+
+/**
+ * 12.2 全 9 王专属标志性 3D 场景/光环特效分发器：
+ * 2909 沿用双虚空旋涡门+黑帝国巨剑；2902–2908、2910 各具主题化旋转星仪/晶簇/日轮/熔岩齿轮/双螺旋。
+ */
+export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
+  if (bossKey === 2909) return create2909XalatathSignatureVfx(timeUniform);
+  if (bossKey < 2902 || bossKey > 2910) return null;
+
+  const root = new THREE.Group();
+  root.name = `ptr-boss-${bossKey}-signature`;
+  const disposables = [];
+  const accent = new THREE.Color(cfg?.rimColor || 0x8ad8ff);
+  const goldMat = makeWeaponMat(0xe5ba62, 0.88, 0.24, 0x4a3410, 0.22);
+  const glowMat = new THREE.MeshBasicMaterial({
+    color: accent.clone().multiplyScalar(1.45),
+    transparent: true,
+    opacity: 0.78,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const glowMat2 = new THREE.MeshBasicMaterial({
+    color: accent.clone().lerp(new THREE.Color(0xffd27a), 0.55).multiplyScalar(1.4),
+    transparent: true,
+    opacity: 0.70,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  disposables.push(goldMat, glowMat, glowMat2);
+
+  const updaters = [];
+  let energy = 0.65;
+
+  if (bossKey === 2902) {
+    // 艾泽巨兽：3 颗浮空旋转艾泽里特晶簇
+    const cGeo = new THREE.OctahedronGeometry(0.95, 0);
+    disposables.push(cGeo);
+    const shards = [];
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(cGeo, i === 0 ? glowMat2 : glowMat);
+      m.scale.set(0.7, 1.85, 0.7);
+      root.add(m);
+      shards.push(m);
+    }
+    updaters.push((t, e) => {
+      for (let i = 0; i < shards.length; i++) {
+        const a = t * (0.95 + e * 0.65) + i * ((Math.PI * 2) / 3);
+        shards[i].position.set(Math.cos(a) * 4.8, 6.2 + Math.sin(t * 2.2 + i) * 0.6, Math.sin(a) * 4.8);
+        shards[i].rotation.y = -a * 1.4;
+        shards[i].scale.setScalar(0.85 + e * 0.32);
+      }
+    });
+  } else if (bossKey === 2903) {
+    // 凯瑟雷扎尔：肩后双深渊裂隙环
+    const rGeo = new THREE.PlaneGeometry(4.4, 4.4);
+    const rMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: timeUniform, uColor: { value: new THREE.Color(0xa855f7) }, uAlpha: { value: 0.7 } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: VORTEX_PORTAL_FRAG,
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+    });
+    disposables.push(rGeo, rMat);
+    const l = new THREE.Mesh(rGeo, rMat), r = new THREE.Mesh(rGeo, rMat);
+    l.position.set(-4.4, 8.6, -2.5); r.position.set(4.4, 8.6, -2.5);
+    root.add(l, r);
+    updaters.push((t, e) => {
+      const s = 0.75 + e * 0.45;
+      l.scale.setScalar(s); r.scale.setScalar(s);
+      rMat.uniforms.uAlpha.value = 0.52 + e * 0.42;
+    });
+  } else if (bossKey === 2904 || bossKey === 2910) {
+    // 熔炉守望者 & 诺克提纳克斯：旋转熔岩泰坦双齿轮环 + 炽热能量核
+    const tGeo1 = new THREE.TorusGeometry(5.2, 0.22, 8, 28);
+    const tGeo2 = new THREE.TorusGeometry(6.4, 0.14, 8, 12);
+    disposables.push(tGeo1, tGeo2);
+    const ring1 = new THREE.Mesh(tGeo1, goldMat);
+    const ring2 = new THREE.Mesh(tGeo2, glowMat);
+    const h = bossKey === 2910 ? 5.6 : 7.8;
+    ring1.position.set(0, h, -1.6);
+    ring2.position.set(0, h, -1.6);
+    root.add(ring1, ring2);
+    updaters.push((t, e) => {
+      ring1.rotation.set(0.28, 0, t * (0.45 + e * 0.5));
+      ring2.rotation.set(-0.22, 0, -t * (0.65 + e * 0.7));
+      glowMat.opacity = 0.48 + e * 0.42;
+    });
+  } else if (bossKey === 2905) {
+    // 维希拉斯：背脊后方悬浮冰蓝-紫晶虚空电弧环（不遮挡正面轮廓）
+    const tGeo = new THREE.TorusGeometry(3.4, 0.09, 8, 36);
+    disposables.push(tGeo);
+    const a1 = new THREE.Mesh(tGeo, glowMat), a2 = new THREE.Mesh(tGeo, glowMat2);
+    a1.position.set(0, 6.8, -1.9); a2.position.set(0, 6.8, -1.9);
+    root.add(a1, a2);
+    updaters.push((t, e) => {
+      a1.rotation.set(0.28, 0.25, t * (0.7 + e * 0.7));
+      a2.rotation.set(-0.26, -0.25, -t * (0.9 + e * 0.8));
+      glowMat.opacity = 0.28 + e * 0.36;
+      glowMat2.opacity = 0.24 + e * 0.32;
+    });
+  } else if (bossKey === 2906) {
+    // 神谕者：背后神圣金光日轮 + 旋转光铸棱镜
+    const hGeo = new THREE.TorusGeometry(4.2, 0.18, 8, 42);
+    const pGeo = new THREE.OctahedronGeometry(0.75, 0);
+    disposables.push(hGeo, pGeo);
+    const halo = new THREE.Mesh(hGeo, glowMat2);
+    halo.position.set(0, 7.6, -1.8);
+    const pL = new THREE.Mesh(pGeo, goldMat), pR = new THREE.Mesh(pGeo, goldMat);
+    root.add(halo, pL, pR);
+    updaters.push((t, e) => {
+      halo.rotation.z = t * 0.35;
+      halo.scale.setScalar(0.92 + e * 0.25);
+      pL.position.set(-4.6, 6.8 + Math.sin(t * 2.4) * 0.4, -1.4);
+      pR.position.set(4.6, 6.8 + Math.cos(t * 2.4) * 0.4, -1.4);
+      pL.rotation.y = t * 1.5; pR.rotation.y = -t * 1.5;
+    });
+  } else if (bossKey === 2907) {
+    // 至尊吉美尔鲁斯：翡翠-紫晶双螺旋光环
+    const hGeo = new THREE.TorusGeometry(4.8, 0.13, 8, 36);
+    disposables.push(hGeo);
+    const h1 = new THREE.Mesh(hGeo, glowMat), h2 = new THREE.Mesh(hGeo, glowMat2);
+    h1.position.y = 6.2; h2.position.y = 6.2;
+    root.add(h1, h2);
+    updaters.push((t, e) => {
+      h1.rotation.set(0.45, t * 0.8, 0.25);
+      h2.rotation.set(-0.45, -t * 0.9, -0.25);
+      const s = 0.88 + e * 0.28;
+      h1.scale.setScalar(s); h2.scale.setScalar(s);
+    });
+  } else if (bossKey === 2908) {
+    // 阿扎达斯的回响：肩背巨型金色泰坦双轴星仪陀螺环（后置不遮挡头面）
+    const g1 = new THREE.TorusGeometry(5.8, 0.20, 8, 48);
+    const g2 = new THREE.TorusGeometry(4.6, 0.14, 8, 40);
+    disposables.push(g1, g2);
+    const r1 = new THREE.Mesh(g1, goldMat), r2 = new THREE.Mesh(g2, glowMat2);
+    r1.position.set(0, 7.8, -1.8); r2.position.set(0, 7.8, -1.8);
+    root.add(r1, r2);
+    updaters.push((t, e) => {
+      r1.rotation.set(0.22 + Math.sin(t * 0.4) * 0.1, 0.18, t * 0.42);
+      r2.rotation.set(-0.28, -0.22, -t * (0.68 + e * 0.5));
+    });
+  }
+
+  return {
+    root,
+    update(dt, elapsedSec, bossPos, bossYaw, isCasting, isImpact, isDead) {
+      if (!bossPos || isDead) {
+        root.visible = false;
+        return;
+      }
+      root.visible = true;
+      root.position.set(bossPos.x, bossPos.y || 0, bossPos.z);
+      root.rotation.y = bossYaw || 0;
+      const targetE = isImpact ? 1.0 : isCasting ? 0.82 : 0.28;
+      energy += (targetE - energy) * Math.min(1, dt * 6);
+      for (const fn of updaters) fn(elapsedSec, energy);
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/**
+ * 零外部资源的 Web Audio 魔兽战斗音效合成器：
+ * 首次交互自动解锁，播放旁白时自动压低增益避免抢人声，支持一键开关与速率节流。
+ */
+export function createCombatAudioEngine({ enabled = true } = {}) {
+  let ctx = null;
+  let on = Boolean(enabled);
+  let masterGain = 0.26;
+  const lastAt = Object.create(null);
+
+  function ensure() {
+    if (!on || typeof window === 'undefined') return null;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!ctx) {
+      try { ctx = new AC(); } catch { return null; }
+    }
+    if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+    return ctx.state === 'running' ? ctx : null;
+  }
+
+  function gate(key, minMs) {
+    const now = performance.now();
+    if (now - (lastAt[key] || 0) < minMs) return false;
+    lastAt[key] = now;
+    return true;
+  }
+
+  return {
+    get enabled() { return on; },
+    setEnabled(val) { on = Boolean(val); },
+    setGain(g) { masterGain = clamp(Number(g) || 0, 0, 0.5); },
+    unlock() { ensure(); },
+    playBossImpact() {
+      if (!gate('impact', 480)) return;
+      const ac = ensure();
+      if (!ac) return;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(118, t);
+      osc.frequency.exponentialRampToValueAtTime(34, t + 0.34);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(masterGain * 0.85, t + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.38);
+      osc.connect(g).connect(ac.destination);
+      osc.start(t);
+      osc.stop(t + 0.40);
+    },
+    playBossCast() {
+      if (!gate('cast', 1400)) return;
+      const ac = ensure();
+      if (!ac) return;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(160, t);
+      osc.frequency.exponentialRampToValueAtTime(320, t + 0.42);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(masterGain * 0.36, t + 0.08);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.46);
+      osc.connect(g).connect(ac.destination);
+      osc.start(t);
+      osc.stop(t + 0.48);
+    },
+    playRaidWarning() {
+      if (!gate('warn', 1800)) return;
+      const ac = ensure();
+      if (!ac) return;
+      const t = ac.currentTime;
+      for (const [offset, freq] of [[0, 587.33], [0.11, 880]]) {
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, t + offset);
+        g.gain.setValueAtTime(0.0001, t + offset);
+        g.gain.linearRampToValueAtTime(masterGain * 0.38, t + offset + 0.012);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + offset + 0.24);
+        osc.connect(g).connect(ac.destination);
+        osc.start(t + offset);
+        osc.stop(t + offset + 0.26);
+      }
+    },
+    playMeleeWhoosh() {
+      if (!gate('melee', 520)) return;
+      const ac = ensure();
+      if (!ac) return;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(380, t);
+      osc.frequency.exponentialRampToValueAtTime(140, t + 0.09);
+      const flt = ac.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.value = 900;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(masterGain * 0.16, t + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.10);
+      osc.connect(flt).connect(g).connect(ac.destination);
+      osc.start(t);
+      osc.stop(t + 0.11);
+    },
+    playPlayerHit() {
+      if (!gate('hit', 260)) return;
+      const ac = ensure();
+      if (!ac) return;
+      const t = ac.currentTime;
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(195, t);
+      osc.frequency.exponentialRampToValueAtTime(52, t + 0.18);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.linearRampToValueAtTime(masterGain * 0.65, t + 0.01);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.20);
+      osc.connect(g).connect(ac.destination);
+      osc.start(t);
+      osc.stop(t + 0.21);
+    },
+    dispose() {
+      if (ctx) {
+        ctx.close().catch(() => {});
+        ctx = null;
+      }
+    },
+  };
 }

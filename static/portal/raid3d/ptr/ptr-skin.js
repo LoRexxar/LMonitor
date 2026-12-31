@@ -11,8 +11,8 @@ import {
   createCombatActionVfx,
   attachHeroWeapons,
   createBurstAndScorchVfx,
-  create2909XalatathSignatureVfx,
-} from './visual-fx.js?v=3';
+  createBossSignatureVfx,
+} from './visual-fx.js?v=4';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -3087,13 +3087,13 @@ export async function attachPtrReal3dSkin({
   const arenaVista = createArenaVista(D.key, cfg, D.map?.radius || 52, vfxTime);
   const combatVfx = createCombatActionVfx(glowTex);
   const burstScorch = createBurstAndScorchVfx(glowTex);
-  const xalVfx = D.key === 2909 ? create2909XalatathSignatureVfx(vfxTime) : null;
+  const bossSigVfx = createBossSignatureVfx(D.key, cfg, vfxTime, glowTex);
   const targetRing = createTargetRing();
   const playerRing = createPlayerRing();
   const bossCastAura = createBossCastAura(cfg.rimColor, glowTex, vfxTime);
   const ambientMotes = createAmbientMotes(cfg.rimColor, D.map?.radius || 52, glowTex);
   skinRoot.add(arenaVista.root, combatVfx.root, burstScorch.root, targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
-  if (xalVfx) skinRoot.add(xalVfx.root);
+  if (bossSigVfx) skinRoot.add(bossSigVfx.root);
 
   // 2. 骨骼模型工厂
   const createdActors = [];
@@ -3208,7 +3208,7 @@ export async function attachPtrReal3dSkin({
   const ringGeo = new THREE.RingGeometry(0.84, 1.04, 28).rotateX(-Math.PI / 2);
   function buildRaiderActor(gltf, hDef, entry, idx) {
     const actor = prepareActor(gltf, hDef.h, null, 0.02);
-    attachHeroWeapons(actor.model, entry.hKey || heroKeys[idx]);
+    attachHeroWeapons(actor.model, entry.hKey || heroKeys[idx], glowTex);
     const footRing = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({
@@ -3345,6 +3345,7 @@ export async function attachPtrReal3dSkin({
     velen: 0xffe89c,
   };
   let lastBossSlashAt = -9;
+  let prevBossCasting = false;
 
   function sync(dt, simTime, camera, opts = {}) {
     if (!enabled || disposed) return;
@@ -3376,6 +3377,9 @@ export async function attachPtrReal3dSkin({
       burstScorch.update(realDt);
     }
     let impactTriggered = false;
+    let castStarted = false;
+    let meleeHit = false;
+    let healHit = false;
     if (simDeltaMs > 0.5) simStallSec = 0;
     else simStallSec += realDt;
     const explicitPaused = Boolean(opts.paused) && !opts.heroMoving;
@@ -3504,7 +3508,9 @@ export async function attachPtrReal3dSkin({
         lighting.pulseSpell(!isDead && isCasting, !isDead && isImpact, g.root.position, realDt);
         const rimTarget = isDead ? 0.0 : isImpact ? 1.48 : isCasting ? 1.15 : 0.56;
         bossRimPow.value += (rimTarget - bossRimPow.value) * Math.min(1, realDt * 8);
-        xalVfx?.update(realDt, elapsedSec, g.root.position, actor.smoothYaw || 0, isCasting, isImpact, isDead);
+        bossSigVfx?.update(realDt, elapsedSec, g.root.position, actor.smoothYaw || 0, isCasting, isImpact, isDead);
+        if (!isDead && isCasting && !prevBossCasting) castStarted = true;
+        prevBossCasting = !isDead && isCasting;
         if (!isDead && isImpact && elapsedSec - lastBossSlashAt > 0.72) {
           lastBossSlashAt = elapsedSec;
           impactTriggered = true;
@@ -3674,6 +3680,7 @@ export async function attachPtrReal3dSkin({
             s.actor.setAnim(phase < 1.25 ? 'Attack' : 'Stand', elapsedSec, false, 0.95);
             if (phase < 0.35 && elapsedSec - (s._lastVfxAt ?? -9) > 1.35) {
               s._lastVfxAt = elapsedSec;
+              meleeHit = true;
               const yaw = s.actor.smoothYaw || 0;
               combatVfx.spawnSlash(
                 s.root.position.x + Math.sin(yaw) * 0.9, 1.35, s.root.position.z + Math.cos(yaw) * 0.9,
@@ -3694,6 +3701,8 @@ export async function attachPtrReal3dSkin({
             if (phase >= 1.72 && phase < 2.15 && elapsedSec - (s._lastVfxAt ?? -9) > 2.05) {
               s._lastVfxAt = elapsedSec;
               const isHeal = s.role === 3;
+              if (isHeal) healHit = true;
+              else meleeHit = true;
               const tankSlot = isHeal ? raiderSlots.find(r => r.role === 0 && r.root?.visible) : null;
               const tx = tankSlot ? tankSlot.root.position.x : (bossPos3?.x ?? 0);
               const tz = tankSlot ? tankSlot.root.position.z : (bossPos3?.z ?? 0);
@@ -3722,7 +3731,7 @@ export async function attachPtrReal3dSkin({
     contacts.mesh.instanceMatrix.needsUpdate = true;
     targetRing.update(opts.target);
     playerRing.update(opts.player);
-    return { impactTriggered };
+    return { impactTriggered, castStarted, meleeHit, healHit };
   }
 
   function pickUnit(ndcX, ndcY, camera) {
@@ -3777,7 +3786,7 @@ export async function attachPtrReal3dSkin({
     arenaVista.dispose();
     combatVfx.dispose();
     burstScorch.dispose();
-    xalVfx?.dispose();
+    bossSigVfx?.dispose();
     contacts.mesh.dispose();
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;

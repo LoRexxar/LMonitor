@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=20';
-import { createHdrBloomComposer, createAdaptiveQuality } from './visual-fx.js?v=3';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=21';
+import { createHdrBloomComposer, createAdaptiveQuality, createCombatAudioEngine } from './visual-fx.js?v=4';
 import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
@@ -97,6 +97,7 @@ export function mount(host, {
       <span class="ptr-sep" aria-hidden="true"></span>
       <button type="button" data-demo aria-pressed="true" hidden title="切换先独立机制沙盘后实战印证、仅看沙盘或仅看实战">沙盘→实战</button>
       <button type="button" data-immersive aria-pressed="false" title="切换魔兽沉浸实战界面（释放 90%+ 三维视野）">沉浸实战</button>
+      <button type="button" data-sfx aria-pressed="true" title="开关战斗打击与施法合成音效">音效</button>
       <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体（支持单击选中/双击跟随）">团队</button>
       <button type="button" data-card aria-pressed="true" title="显示或隐藏右侧机制说明卡">机制卡</button>
       <button type="button" data-style aria-pressed="true" title="切换实景 3D 与像素版">实景 3D</button>
@@ -115,6 +116,7 @@ export function mount(host, {
   const viewSelect = root.querySelector('select');
   const demoBtn = root.querySelector('[data-demo]');
   const immersiveBtn = root.querySelector('[data-immersive]');
+  const sfxBtn = root.querySelector('[data-sfx]');
   const raidBtn = root.querySelector('[data-raid]');
   const cardBtn = root.querySelector('[data-card]');
   const styleBtn = root.querySelector('[data-style]');
@@ -140,6 +142,23 @@ export function mount(host, {
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
   const bloomComposer = createHdrBloomComposer(renderer);
   const adaptiveQuality = createAdaptiveQuality({ initialTier: mobile ? 0 : 2, locked: exporting });
+  const combatAudio = createCombatAudioEngine({ enabled: !exporting });
+  const fctPool = Array.from({ length: 14 }, () => ({
+    active: false, age: 0, dur: 1.05, wx: 0, wy: 5, wz: 0, vx: 0, vy: 2.2, text: '', color: '#ffdf75', size: 17,
+  }));
+  let fctCursor = 0;
+  let lastBossFctAt = -999;
+  let bossFctLane = 0;
+  function pushFct(wx, wy, wz, text, color, size = 17, driftVx = null) {
+    const it = fctPool[fctCursor++ % fctPool.length];
+    it.active = true; it.age = 0; it.dur = 1.05;
+    it.wx = wx + (driftVx == null ? (Math.random() - 0.5) * 2.4 : (Math.random() - 0.5) * 0.7);
+    it.wy = wy + (driftVx == null ? (Math.random() - 0.5) * 1.2 : (Math.random() - 0.5) * 0.45);
+    it.wz = wz + (Math.random() - 0.5) * 1.4;
+    it.vx = driftVx == null ? (Math.random() - 0.5) * 26 : driftVx;
+    it.vy = 46 + Math.random() * 16;
+    it.text = text; it.color = color; it.size = size;
+  }
 
   const isMythicDiff = journalDifficulty === 16 || journalDifficulty === 233;
   const demoData = buildBossDemoData(boss.k, isMythicDiff);
@@ -618,7 +637,121 @@ export function mount(host, {
       ctx.restore();
     }
 
-    // 6) 底部居中精简字幕条（仅教学模式有旁白时显示，不挡两侧圆框）
+    // 6) 右上角魔兽圆形小地图（实时绘制场地轮廓、镜头视锥、首领红钻与全团站位）
+    {
+      const mx = WIDTH - 76, my = 72, mr = 52;
+      const mapRadius = Math.max(28, D.map?.radius || 52);
+      const scale = (mr - 7) / mapRadius;
+      ctx.save();
+      // 深色底盘 + 裁剪圆
+      ctx.beginPath();
+      ctx.arc(mx, my, mr, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(7, 11, 22, 0.86)';
+      ctx.fill();
+      ctx.save();
+      ctx.clip();
+
+      // 场地边界多边形
+      const poly = D.map?.area;
+      if (Array.isArray(poly) && poly.length >= 3) {
+        ctx.beginPath();
+        poly.forEach(([px, pz], idx) => {
+          const sx = mx + px * scale, sy = my + pz * scale;
+          if (idx === 0) ctx.moveTo(sx, sy);
+          else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(84, 72, 128, 0.34)';
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(232, 196, 118, 0.65)';
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+      // 镜头朝向视锥扇面
+      ctx.beginPath();
+      const fovAngle = Math.atan2(lastTarget.z - camera.position.z, lastTarget.x - camera.position.x);
+      ctx.moveTo(mx, my);
+      ctx.arc(mx, my, mr - 4, fovAngle - 0.38, fovAngle + 0.38);
+      ctx.closePath();
+      ctx.fillStyle = 'rgba(135, 234, 207, 0.10)';
+      ctx.fill();
+
+      // 团员实时点位
+      const dotColors = ['#3b82f6', '#f97316', '#a78bfa', '#22c55e'];
+      for (let i = 1; i < poses.length; i++) {
+        const p = poses[i];
+        if (!p || p.stale || p.hp <= 0) continue;
+        ctx.fillStyle = dotColors[D.roles[i]] || '#94a3b8';
+        ctx.beginPath();
+        ctx.arc(mx + p.x * scale, my + p.z * scale, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // 首领猩红菱形标
+      if (bossPos && !bossPos.stale) {
+        const bx = mx + bossPos.x * scale, by = my + bossPos.z * scale;
+        ctx.fillStyle = '#ff4d4f';
+        ctx.beginPath();
+        ctx.moveTo(bx, by - 4.5); ctx.lineTo(bx + 4.5, by);
+        ctx.lineTo(bx, by + 4.5); ctx.lineTo(bx - 4.5, by);
+        ctx.closePath();
+        ctx.fill();
+        ctx.strokeStyle = '#ffd88a';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // 金色表盘外环 + 底部战斗时钟胶囊
+      ctx.beginPath();
+      ctx.arc(mx, my, mr, 0, Math.PI * 2);
+      ctx.strokeStyle = '#d9ae5a';
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(mx, my, mr - 3, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(255, 230, 165, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      const clkText = fmtClock(tMs);
+      ctx.fillStyle = 'rgba(8, 12, 22, 0.90)';
+      ctx.beginPath();
+      ctx.roundRect(mx - 30, my + mr - 8, 60, 19, 9);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(217, 174, 90, 0.75)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      label(clkText, mx, my + mr + 1.5, 11, '#ffe4a8', 'center', 54, 700);
+      ctx.restore();
+    }
+
+    // 7) 实时浮动战斗飘字（伤害暴击 / 坦克承伤 / 治疗回血，严格限额 14 条）
+    {
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      for (const it of fctPool) {
+        if (!it.active) continue;
+        projVec.set(it.wx, it.wy, it.wz).project(camera);
+        if (projVec.z < -1 || projVec.z > 1) continue;
+        const p = clamp(it.age / it.dur, 0, 1);
+        const sx = (1 + projVec.x) * WIDTH * 0.5 + it.vx * p;
+        const sy = (1 - projVec.y) * HEIGHT * 0.5 - it.vy * p + 18 * p * p;
+        const pop = p < 0.14 ? 0.72 + (p / 0.14) * 0.44 : 1.16 - 0.16 * p;
+        const alpha = p > 0.65 ? 1 - (p - 0.65) / 0.35 : 1;
+        ctx.globalAlpha = clamp(alpha, 0, 1);
+        ctx.font = `700 ${Math.round(it.size * pop)}px "Microsoft YaHei", sans-serif`;
+        ctx.lineWidth = 3.2;
+        ctx.strokeStyle = 'rgba(6, 9, 18, 0.88)';
+        ctx.strokeText(it.text, sx, sy);
+        ctx.fillStyle = it.color;
+        ctx.fillText(it.text, sx, sy);
+      }
+      ctx.restore();
+    }
+
+    // 8) 底部居中精简字幕条（仅教学模式有旁白时显示，不挡两侧圆框）
     if (mode === 0 && activeRow) {
       const sub = activeSubtitle(activeRow, frac);
       if (sub?.text) {
@@ -1523,9 +1656,61 @@ export function mount(host, {
         poses,
         paused: Boolean(media?.paused || media?.ended),
       });
-      if (syncInfo?.impactTriggered && !exporting && (camMode === 'wow' || immersiveHud)) {
-        shakeTimer = 0.24;
-        shakeAmp = 0.34;
+      // 推进浮动战斗飘字
+      for (const it of fctPool) {
+        if (!it.active) continue;
+        it.age += dt;
+        if (it.age >= it.dur) it.active = false;
+      }
+      const playingLive = !exporting && !(media?.paused || media?.ended);
+      const vol = media?.muted ? 0 : (media?.volume ?? 0.8);
+      combatAudio.setGain(vol * (mode === 0 ? 0.14 : 0.30));
+
+      if (syncInfo?.impactTriggered) {
+        if (playingLive && (camMode === 'wow' || immersiveHud)) {
+          shakeTimer = 0.24;
+          shakeAmp = 0.34;
+        }
+        if (playingLive) combatAudio.playBossImpact();
+        if (immersiveHud) {
+          const tankIdx = D.roles.findIndex((r, i) => i > 0 && r === 0 && poses[i] && !poses[i].stale);
+          const tp = poses[tankIdx > 0 ? tankIdx : 1];
+          if (tp) pushFct(tp.x, 3.2, tp.z, `-${(140 + Math.round((tMs % 90))).toFixed(0)}万`, '#ff5e62', 19);
+        }
+      } else if (syncInfo?.castStarted) {
+        if (playingLive) {
+          if (immersiveHud) combatAudio.playRaidWarning();
+          else combatAudio.playBossCast();
+        }
+      }
+      if (syncInfo?.meleeHit) {
+        if (playingLive && immersiveHud) combatAudio.playMeleeWhoosh();
+        if (immersiveHud && bossPos && !bossPos.stale && (now - lastBossFctAt) >= 240) {
+          lastBossFctAt = now;
+          const lanes = [-1.0, 1.0, -0.52, 0.52];
+          const heights = [0.56, 0.78, 0.68, 0.86];
+          const slot = bossFctLane++ % lanes.length;
+          const lane = lanes[slot];
+          const bossH = st.skin?.getBossHeight?.() || 9;
+          const isCrit = (Math.floor(tMs * 0.01) % 3) === 0;
+          const val = isCrit ? `${(42 + (tMs % 27)).toFixed(1)}万!` : `${(18 + (tMs % 15)).toFixed(1)}万`;
+          const rightX = Math.cos(camYaw);
+          const rightZ = -Math.sin(camYaw);
+          pushFct(
+            bossPos.x + rightX * lane * 3.4,
+            bossH * heights[slot],
+            bossPos.z + rightZ * lane * 3.4,
+            val,
+            isCrit ? '#ffd85c' : '#f4f8ff',
+            isCrit ? 19 : 15,
+            lane * 42
+          );
+        }
+      }
+      if (syncInfo?.healHit && immersiveHud) {
+        const tankIdx = D.roles.findIndex((r, i) => i > 0 && r === 0 && poses[i] && !poses[i].stale);
+        const tp = poses[tankIdx > 0 ? tankIdx : 1];
+        if (tp) pushFct(tp.x, 2.8, tp.z, `+${(64 + (tMs % 38)).toFixed(1)}万`, '#4cf098', 16);
       }
     }
 
@@ -1770,6 +1955,7 @@ export function mount(host, {
   }
   if (immersiveBtn) {
     listen(immersiveBtn, 'click', () => {
+      combatAudio.unlock();
       immersiveHud = !immersiveHud;
       immersiveBtn.setAttribute('aria-pressed', String(immersiveHud));
       if (immersiveHud) {
@@ -1793,6 +1979,17 @@ export function mount(host, {
       wake(400);
     });
   }
+  if (sfxBtn) {
+    listen(sfxBtn, 'click', () => {
+      const next = !combatAudio.enabled;
+      combatAudio.setEnabled(next);
+      if (next) combatAudio.unlock();
+      sfxBtn.setAttribute('aria-pressed', String(next));
+      sfxBtn.textContent = next ? '音效' : '静音';
+      flashToast(next ? '已开启战斗合成音效' : '已关闭战斗合成音效');
+    });
+  }
+  listen(root, 'pointerdown', () => combatAudio.unlock(), { passive: true });
   if (raidBtn) {
     listen(raidBtn, 'click', () => {
       showRaidFrame = !showRaidFrame;
@@ -1928,6 +2125,7 @@ export function mount(host, {
     }
     stages.clear();
     bloomComposer.dispose();
+    combatAudio.dispose();
     renderer.dispose();
     renderer.forceContextLoss();
     root.remove();
