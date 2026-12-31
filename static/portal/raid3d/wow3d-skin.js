@@ -9,7 +9,8 @@ import {
   applyBossRimShader,
   createHdrBloomComposer,
   createAdaptiveQuality,
-} from './ptr/visual-fx.js?v=2';
+  attachHeroWeapons,
+} from './ptr/visual-fx.js?v=3';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -849,6 +850,7 @@ export async function attachReal3dSkin(engine, scanned, {
     if (slot.actor || disposed) return;
     const hDef = HERO_DEFS[slot.hKey];
     const actor = prepareActor(gltf, hDef.h, null, 0.02);
+    attachHeroWeapons(actor.model, slot.hKey);
     const footRing = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({

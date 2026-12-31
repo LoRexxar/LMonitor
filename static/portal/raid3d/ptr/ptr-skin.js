@@ -9,7 +9,10 @@ import {
   createArenaVista,
   applyBossRimShader,
   createCombatActionVfx,
-} from './visual-fx.js?v=2';
+  attachHeroWeapons,
+  createBurstAndScorchVfx,
+  create2909XalatathSignatureVfx,
+} from './visual-fx.js?v=3';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -3083,11 +3086,14 @@ export async function attachPtrReal3dSkin({
   const bossRimPow = { value: 0.52 };
   const arenaVista = createArenaVista(D.key, cfg, D.map?.radius || 52, vfxTime);
   const combatVfx = createCombatActionVfx(glowTex);
+  const burstScorch = createBurstAndScorchVfx(glowTex);
+  const xalVfx = D.key === 2909 ? create2909XalatathSignatureVfx(vfxTime) : null;
   const targetRing = createTargetRing();
   const playerRing = createPlayerRing();
   const bossCastAura = createBossCastAura(cfg.rimColor, glowTex, vfxTime);
   const ambientMotes = createAmbientMotes(cfg.rimColor, D.map?.radius || 52, glowTex);
-  skinRoot.add(arenaVista.root, combatVfx.root, targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
+  skinRoot.add(arenaVista.root, combatVfx.root, burstScorch.root, targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
+  if (xalVfx) skinRoot.add(xalVfx.root);
 
   // 2. 骨骼模型工厂
   const createdActors = [];
@@ -3202,6 +3208,7 @@ export async function attachPtrReal3dSkin({
   const ringGeo = new THREE.RingGeometry(0.84, 1.04, 28).rotateX(-Math.PI / 2);
   function buildRaiderActor(gltf, hDef, entry, idx) {
     const actor = prepareActor(gltf, hDef.h, null, 0.02);
+    attachHeroWeapons(actor.model, entry.hKey || heroKeys[idx]);
     const footRing = new THREE.Mesh(
       ringGeo,
       new THREE.MeshBasicMaterial({
@@ -3361,8 +3368,14 @@ export async function attachPtrReal3dSkin({
 
     const simDeltaMs = lastSimTime >= 0 ? Math.abs(simTime - lastSimTime) : 0;
     const simJumped = simDeltaMs > 260;
-    if (simJumped) combatVfx.clear();
-    else combatVfx.update(realDt);
+    if (simJumped) {
+      combatVfx.clear();
+      burstScorch.clear();
+    } else {
+      combatVfx.update(realDt);
+      burstScorch.update(realDt);
+    }
+    let impactTriggered = false;
     if (simDeltaMs > 0.5) simStallSec = 0;
     else simStallSec += realDt;
     const explicitPaused = Boolean(opts.paused) && !opts.heroMoving;
@@ -3491,12 +3504,19 @@ export async function attachPtrReal3dSkin({
         lighting.pulseSpell(!isDead && isCasting, !isDead && isImpact, g.root.position, realDt);
         const rimTarget = isDead ? 0.0 : isImpact ? 1.48 : isCasting ? 1.15 : 0.56;
         bossRimPow.value += (rimTarget - bossRimPow.value) * Math.min(1, realDt * 8);
+        xalVfx?.update(realDt, elapsedSec, g.root.position, actor.smoothYaw || 0, isCasting, isImpact, isDead);
         if (!isDead && isImpact && elapsedSec - lastBossSlashAt > 0.72) {
           lastBossSlashAt = elapsedSec;
+          impactTriggered = true;
+          const byaw = actor.smoothYaw || 0;
+          const fx = g.root.position.x + Math.sin(byaw) * (actor.ringRadius * 0.85);
+          const fz = g.root.position.z + Math.cos(byaw) * (actor.ringRadius * 0.85);
           combatVfx.spawnSlash(
             g.root.position.x, g.root.position.y + Math.min(3.0, actor.targetHeight * 0.30), g.root.position.z,
-            actor.smoothYaw || 0, actor.ringRadius * 1.48, cfg.rimColor || 0xd378ff, 0.38, 0.16
+            byaw, actor.ringRadius * 1.48, cfg.rimColor || 0xd378ff, 0.38, 0.16
           );
+          burstScorch.emitBurst(fx, 0.5, fz, cfg.rimColor || 0xd378ff, 28, 12.0);
+          burstScorch.placeScorch(fx, fz, clamp(actor.ringRadius * 1.35, 3.6, 8.5), cfg.rimColor || 0xd378ff, 5.4);
         }
       }
     }
@@ -3702,6 +3722,7 @@ export async function attachPtrReal3dSkin({
     contacts.mesh.instanceMatrix.needsUpdate = true;
     targetRing.update(opts.target);
     playerRing.update(opts.player);
+    return { impactTriggered };
   }
 
   function pickUnit(ndcX, ndcY, camera) {
@@ -3755,6 +3776,8 @@ export async function attachPtrReal3dSkin({
     lighting.dispose();
     arenaVista.dispose();
     combatVfx.dispose();
+    burstScorch.dispose();
+    xalVfx?.dispose();
     contacts.mesh.dispose();
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;

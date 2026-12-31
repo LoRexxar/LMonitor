@@ -850,3 +850,509 @@ export function createCombatActionVfx(glowTex) {
 
   return { root, spawnSlash, spawnBolt, spawnSpark, clear, update, dispose };
 }
+
+// 9 位传奇英雄的精确手掌骨骼（由 GLB inverseBindMatrices 实测定位，bind pose 均对齐 +Z 正前、+Y 向上）。
+const HERO_HAND_BONES = {
+  turalyon: { r: 'bone_47', l: 'bone_41' },
+  liadrin:  { r: 'bone_44', l: 'bone_39' },
+  arator:   { r: 'bone_54', l: 'bone_49' },
+  valeera:  { r: 'bone_49', l: 'bone_44' },
+  thrall:   { r: 'bone_53', l: 'bone_48' },
+  khadgar:  { r: 'bone_39', l: 'bone_33' },
+  alleria:  { r: 'bone_42', l: 'bone_37' },
+  tyrande:  { r: 'bone_47', l: 'bone_48' },
+  velen:    { r: 'bone_38', l: 'bone_41' },
+};
+
+function makeWeaponMat(color, metalness = 0.82, roughness = 0.28, emissive = 0x000000, emissiveIntensity = 0) {
+  return new THREE.MeshStandardMaterial({
+    color,
+    metalness,
+    roughness,
+    envMapIntensity: 1.35,
+    emissive,
+    emissiveIntensity,
+  });
+}
+
+function buildSwordMesh({ length = 1.25, width = 0.11, bladeColor = 0xdce6f5, guardColor = 0xd9a84e, glowColor = 0xffd268 }) {
+  const g = new THREE.Group();
+  const steel = makeWeaponMat(bladeColor, 0.88, 0.22);
+  const gold = makeWeaponMat(guardColor, 0.84, 0.28);
+  const grip = makeWeaponMat(0x2d1f18, 0.15, 0.85);
+  const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(glowColor).multiplyScalar(1.45), toneMapped: false });
+
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.030, 0.28, 8).rotateX(Math.PI * 0.5), grip);
+  handle.position.z = -0.04;
+  const pommel = new THREE.Mesh(new THREE.OctahedronGeometry(0.052, 0), gold);
+  pommel.position.z = -0.20;
+  const guard = new THREE.Mesh(new THREE.BoxGeometry(width * 2.8, 0.055, 0.065), gold);
+  guard.position.z = 0.12;
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(width, 0.024, length * 0.82), steel);
+  blade.position.z = 0.12 + length * 0.41;
+  const tip = new THREE.Mesh(new THREE.ConeGeometry(width * 0.56, length * 0.22, 4).rotateX(Math.PI * 0.5).rotateZ(Math.PI * 0.25), steel);
+  tip.scale.set(1, 0.28, 1);
+  tip.position.z = 0.12 + length * 0.91;
+  const fuller = new THREE.Mesh(new THREE.BoxGeometry(width * 0.28, 0.030, length * 0.72), glow);
+  fuller.position.z = 0.12 + length * 0.40;
+
+  g.add(handle, pommel, guard, blade, tip, fuller);
+  g.rotation.set(-0.18, 0, 0);
+  return g;
+}
+
+function buildShieldMesh({ trimColor = 0xd9a84e, faceColor = 0x223d68, crestColor = 0xffd268 }) {
+  const g = new THREE.Group();
+  const trim = makeWeaponMat(trimColor, 0.86, 0.26);
+  const face = makeWeaponMat(faceColor, 0.55, 0.42);
+  const crest = new THREE.MeshBasicMaterial({ color: new THREE.Color(crestColor).multiplyScalar(1.35), toneMapped: false });
+
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.30, 0.06, 6).rotateZ(Math.PI * 0.5), face);
+  body.scale.set(1, 1.25, 0.92);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.045, 6, 6).rotateY(Math.PI * 0.5), trim);
+  rim.scale.set(1, 1.24, 0.92);
+  const boss = new THREE.Mesh(new THREE.OctahedronGeometry(0.11, 0), crest);
+  boss.position.x = 0.045;
+  boss.scale.set(0.45, 1.3, 0.9);
+
+  g.add(body, rim, boss);
+  g.position.set(0.10, -0.02, 0.06);
+  g.rotation.set(0, 0.25, 0);
+  return g;
+}
+
+function buildHammerMesh() {
+  const g = new THREE.Group();
+  const iron = makeWeaponMat(0x3a404c, 0.84, 0.34);
+  const gold = makeWeaponMat(0xd4a448, 0.86, 0.28);
+  const grip = makeWeaponMat(0x332218, 0.2, 0.85);
+  const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x52d6ff).multiplyScalar(1.5), toneMapped: false });
+
+  const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.96, 8).rotateX(Math.PI * 0.5), grip);
+  haft.position.z = 0.32;
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 0.32), iron);
+  head.position.z = 0.78;
+  const band = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.10, 0.34), gold);
+  band.position.z = 0.78;
+  const rune = new THREE.Mesh(new THREE.BoxGeometry(0.305, 0.04, 0.22), glow);
+  rune.position.z = 0.78;
+
+  g.add(haft, head, band, rune);
+  g.rotation.set(-0.22, 0, 0);
+  return g;
+}
+
+function buildDaggerMesh(glowHex = 0xff4568) {
+  return buildSwordMesh({ length: 0.68, width: 0.075, bladeColor: 0x3b384a, guardColor: 0xc29244, glowColor: glowHex });
+}
+
+function buildStaffMesh({ shaftColor = 0x4b3628, headColor = 0xd9b056, orbColor = 0xb47cff, tall = 1.95 }) {
+  const g = new THREE.Group();
+  const wood = makeWeaponMat(shaftColor, 0.32, 0.68);
+  const gold = makeWeaponMat(headColor, 0.86, 0.26);
+  const orbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(orbColor).multiplyScalar(1.55), toneMapped: false });
+
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.026, 0.032, tall, 8), wood);
+  shaft.position.y = tall * 0.26;
+  const cradle = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.028, 8, 18, Math.PI * 1.45), gold);
+  cradle.position.y = tall * 0.76 + 0.08;
+  cradle.rotation.z = -Math.PI * 0.22;
+  const orb = new THREE.Mesh(new THREE.OctahedronGeometry(0.105, 1), orbMat);
+  orb.position.y = tall * 0.76 + 0.11;
+
+  g.add(shaft, cradle, orb);
+  g.rotation.set(0.32, 0, 0);
+  return g;
+}
+
+function buildBowMesh() {
+  const g = new THREE.Group();
+  const limbMat = makeWeaponMat(0x2e2348, 0.72, 0.32, 0x5c2c9e, 0.28);
+  const gold = makeWeaponMat(0xdcb462, 0.86, 0.26);
+  const stringMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0x7be8ff).multiplyScalar(1.45), toneMapped: false });
+
+  const arc = new THREE.Mesh(new THREE.TorusGeometry(0.68, 0.028, 8, 22, Math.PI * 0.88), limbMat);
+  arc.rotation.y = Math.PI * 0.5;
+  arc.rotation.z = Math.PI * 0.56;
+  arc.position.z = -0.26;
+  const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.24, 8), gold);
+  grip.position.z = 0.38;
+  const bowString = new THREE.Mesh(new THREE.CylinderGeometry(0.009, 0.009, 1.24, 6), stringMat);
+  bowString.position.z = -0.08;
+
+  g.add(arc, grip, bowString);
+  g.position.set(0.04, 0.0, 0.02);
+  return g;
+}
+
+/**
+ * 为 9 位传奇英雄按真实手掌骨骼挂接标志性 PBR+HDR 武器/盾牌，随动作骨骼同步挥舞。
+ */
+export function attachHeroWeapons(model, heroKey) {
+  const map = HERO_HAND_BONES[heroKey];
+  if (!map || !model) return;
+  const rBone = map.r ? model.getObjectByName(map.r) : null;
+  const lBone = map.l ? model.getObjectByName(map.l) : null;
+
+  const markMesh = obj => {
+    obj.traverse(o => {
+      if (!o.isMesh) return;
+      o.castShadow = true;
+      o.receiveShadow = false;
+      o.frustumCulled = false;
+    });
+    return obj;
+  };
+
+  if (heroKey === 'turalyon') {
+    if (rBone) rBone.add(markMesh(buildSwordMesh({ length: 1.32, width: 0.12, glowColor: 0xffd86b })));
+    if (lBone) lBone.add(markMesh(buildShieldMesh({ faceColor: 0x1e3a68, crestColor: 0xffd86b })));
+  } else if (heroKey === 'liadrin') {
+    if (rBone) rBone.add(markMesh(buildSwordMesh({ length: 1.24, width: 0.105, guardColor: 0xe0a042, glowColor: 0xff6b52 })));
+    if (lBone) lBone.add(markMesh(buildShieldMesh({ faceColor: 0x5c141d, trimColor: 0xe2ae52, crestColor: 0xff7852 })));
+  } else if (heroKey === 'arator') {
+    if (rBone) rBone.add(markMesh(buildSwordMesh({ length: 1.56, width: 0.135, glowColor: 0xffe27a })));
+  } else if (heroKey === 'valeera') {
+    if (rBone) rBone.add(markMesh(buildDaggerMesh(0xff4268)));
+    if (lBone) {
+      const off = markMesh(buildDaggerMesh(0x4cf098));
+      off.rotation.y = Math.PI;
+      lBone.add(off);
+    }
+  } else if (heroKey === 'thrall') {
+    if (rBone) rBone.add(markMesh(buildHammerMesh()));
+  } else if (heroKey === 'khadgar') {
+    if (rBone) rBone.add(markMesh(buildStaffMesh({ shaftColor: 0x3b2c26, orbColor: 0xb47cff, tall: 2.0 })));
+  } else if (heroKey === 'alleria') {
+    if (lBone) lBone.add(markMesh(buildBowMesh()));
+  } else if (heroKey === 'tyrande') {
+    if (rBone) rBone.add(markMesh(buildStaffMesh({ shaftColor: 0x3d4b58, headColor: 0xdbe8f8, orbColor: 0x62f2b4, tall: 2.05 })));
+  } else if (heroKey === 'velen') {
+    if (rBone) rBone.add(markMesh(buildStaffMesh({ shaftColor: 0x665848, headColor: 0xf4d27c, orbColor: 0xfff2b2, tall: 2.15 })));
+  }
+}
+
+const SCORCH_FRAG = `
+uniform vec3 uColor;
+uniform float uLife; // 0 -> 1
+varying vec2 vUv;
+float hash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.345);
+  return fract(p.x * p.y);
+}
+void main() {
+  vec2 d = vUv * 2.0 - 1.0;
+  float r = length(d);
+  if (r > 1.0) discard;
+  float a = atan(d.y, d.x);
+  float cracks = abs(sin(a * 7.0 + r * 4.5)) * abs(cos(a * 11.0 - r * 3.0));
+  float crackGlow = smoothstep(0.58, 0.94, 1.0 - cracks) * (1.0 - smoothstep(0.18, 0.95, r));
+  float charMask = (1.0 - smoothstep(0.32, 0.98, r)) * (0.72 + 0.28 * hash21(floor(vUv * 24.0)));
+  float cool = 1.0 - smoothstep(0.0, 0.72, uLife);
+  float fade = 1.0 - smoothstep(0.62, 1.0, uLife);
+  vec3 charCol = vec3(0.04, 0.03, 0.06);
+  vec3 emberCol = uColor * (1.65 * cool);
+  vec3 col = mix(charCol, emberCol, clamp(crackGlow * cool * 1.4, 0.0, 1.0));
+  float alpha = max(charMask * 0.68, crackGlow * cool * 0.85) * fade;
+  if (alpha < 0.01) discard;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+/**
+ * 技能爆发 3D 粒子喷泉 + 残余地面焦痕贴花对象池（零逐帧分配）。
+ */
+export function createBurstAndScorchVfx(glowTex) {
+  const root = new THREE.Group();
+  root.name = 'ptr-burst-scorch-vfx';
+
+  // 1) 140 粒子 3D 喷泉（重力下落 + HDR 发光消散）
+  const MAX_P = 140;
+  const positions = new Float32Array(MAX_P * 3);
+  const colors = new Float32Array(MAX_P * 3);
+  const vx = new Float32Array(MAX_P);
+  const vy = new Float32Array(MAX_P);
+  const vz = new Float32Array(MAX_P);
+  const age = new Float32Array(MAX_P);
+  const life = new Float32Array(MAX_P);
+  const active = new Uint8Array(MAX_P);
+  for (let i = 0; i < MAX_P; i++) positions[i * 3 + 1] = -999;
+
+  const pGeo = new THREE.BufferGeometry();
+  const posAttr = new THREE.BufferAttribute(positions, 3);
+  const colAttr = new THREE.BufferAttribute(colors, 3);
+  pGeo.setAttribute('position', posAttr);
+  pGeo.setAttribute('color', colAttr);
+  const pMat = new THREE.PointsMaterial({
+    map: glowTex,
+    size: 1.55,
+    vertexColors: true,
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+    sizeAttenuation: true,
+  });
+  const points = new THREE.Points(pGeo, pMat);
+  points.frustumCulled = false;
+  points.renderOrder = 9;
+  root.add(points);
+
+  let cursor = 0;
+  const tmpCol = new THREE.Color();
+  function emitBurst(x, y, z, colorHex, count = 24, speed = 11.5) {
+    tmpCol.setHex(colorHex || 0xd378ff);
+    for (let k = 0; k < count; k++) {
+      const idx = cursor++ % MAX_P;
+      const a = (k / count) * Math.PI * 2 + Math.random() * 0.45;
+      const spd = speed * (0.45 + Math.random() * 0.75);
+      positions[idx * 3] = x + (Math.random() - 0.5) * 0.8;
+      positions[idx * 3 + 1] = y + 0.3 + Math.random() * 0.6;
+      positions[idx * 3 + 2] = z + (Math.random() - 0.5) * 0.8;
+      vx[idx] = Math.cos(a) * spd;
+      vy[idx] = (5.5 + Math.random() * 7.5);
+      vz[idx] = Math.sin(a) * spd;
+      age[idx] = 0;
+      life[idx] = 0.55 + Math.random() * 0.45;
+      active[idx] = 1;
+      const bright = 1.15 + Math.random() * 0.6;
+      colors[idx * 3] = tmpCol.r * bright;
+      colors[idx * 3 + 1] = tmpCol.g * bright;
+      colors[idx * 3 + 2] = tmpCol.b * bright;
+    }
+    posAttr.needsUpdate = true;
+    colAttr.needsUpdate = true;
+  }
+
+  // 2) 地面残余焦痕与灼裂贴花池（8 块）
+  const scorchGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+  const scorches = [];
+  for (let i = 0; i < 8; i++) {
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0xc07cff) }, uLife: { value: 1 } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: SCORCH_FRAG,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(scorchGeo, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 2;
+    root.add(mesh);
+    scorches.push({ mesh, mat, active: false, age: 0, dur: 5.2 });
+  }
+
+  function placeScorch(x, z, radius, colorHex, dur = 5.2) {
+    const item = scorches.find(s => !s.active) || scorches.reduce((a, b) => (a.age > b.age ? a : b));
+    item.active = true;
+    item.age = 0;
+    item.dur = dur;
+    item.mat.uniforms.uColor.value.setHex(colorHex || 0xc07cff);
+    item.mat.uniforms.uLife.value = 0;
+    item.mesh.position.set(x, 0.11, z);
+    item.mesh.rotation.y = Math.random() * Math.PI * 2;
+    item.mesh.scale.setScalar(clamp(radius, 2.2, 11.5));
+    item.mesh.visible = true;
+  }
+
+  function clear() {
+    for (let i = 0; i < MAX_P; i++) {
+      active[i] = 0;
+      positions[i * 3 + 1] = -999;
+    }
+    posAttr.needsUpdate = true;
+    for (const s of scorches) { s.active = false; s.mesh.visible = false; }
+  }
+
+  function update(dt) {
+    let dirty = false;
+    for (let i = 0; i < MAX_P; i++) {
+      if (!active[i]) continue;
+      dirty = true;
+      age[i] += dt;
+      if (age[i] >= life[i]) {
+        active[i] = 0;
+        positions[i * 3 + 1] = -999;
+        continue;
+      }
+      vy[i] -= 18.0 * dt;
+      positions[i * 3] += vx[i] * dt;
+      positions[i * 3 + 1] = Math.max(0.15, positions[i * 3 + 1] + vy[i] * dt);
+      positions[i * 3 + 2] += vz[i] * dt;
+    }
+    if (dirty) posAttr.needsUpdate = true;
+    for (const s of scorches) {
+      if (!s.active) continue;
+      s.age += dt;
+      const p = s.age / s.dur;
+      if (p >= 1) {
+        s.active = false;
+        s.mesh.visible = false;
+      } else {
+        s.mat.uniforms.uLife.value = p;
+      }
+    }
+  }
+
+  function dispose() {
+    clear();
+    pGeo.dispose();
+    pMat.dispose();
+    scorchGeo.dispose();
+    for (const s of scorches) s.mat.dispose();
+  }
+
+  return { root, emitBurst, placeScorch, clear, update, dispose };
+}
+
+const VORTEX_PORTAL_FRAG = `
+uniform float uTime;
+uniform vec3 uColor;
+uniform float uAlpha;
+varying vec2 vUv;
+void main() {
+  vec2 d = vUv * 2.0 - 1.0;
+  float r = length(d);
+  if (r > 1.0) discard;
+  float a = atan(d.y, d.x);
+  float spiral = sin(a * 5.0 - r * 14.0 + uTime * 4.2) * 0.5 + 0.5;
+  float swirl2 = cos(a * 3.0 + r * 9.0 - uTime * 2.8) * 0.5 + 0.5;
+  float hole = smoothstep(0.24, 0.44, r);
+  float rim = exp(-abs(r - 0.58) * 9.0) * (0.65 + 0.55 * spiral);
+  float outerFade = 1.0 - smoothstep(0.68, 1.0, r);
+  vec3 coreCol = vec3(0.02, 0.01, 0.06);
+  vec3 edgeCol = mix(uColor, vec3(0.55, 0.88, 1.0), swirl2 * 0.42) * 1.65;
+  vec3 col = mix(coreCol, edgeCol, hole * (0.35 + 0.65 * spiral) + rim);
+  float alpha = clamp((1.0 - smoothstep(0.28, 0.96, r)) * 0.92 + rim * 0.75, 0.0, 1.0) * outerFade * uAlpha;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+/**
+ * 2909 萨拉塔斯专属标志性大招特效：
+ * 1) 首领身后悬浮双虚空旋涡传送门（常驻微显、读条期张开沸腾）；
+ * 2) 「黑帝国之刃」巨型暗紫金边能量巨剑劈落特效。
+ */
+export function create2909XalatathSignatureVfx(timeUniform) {
+  const root = new THREE.Group();
+  root.name = 'ptr-xalatath-signature-vfx';
+  const disposables = [];
+
+  // 1) 双虚空旋涡传送门（参考世界之核萨拉塔斯肩后双黑洞门）
+  const portalGeo = new THREE.PlaneGeometry(5.6, 5.6);
+  const portalMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: timeUniform,
+      uColor: { value: new THREE.Color(0x9b52ff) },
+      uAlpha: { value: 0.75 },
+    },
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: VORTEX_PORTAL_FRAG,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  disposables.push(portalGeo, portalMat);
+  const portalL = new THREE.Mesh(portalGeo, portalMat);
+  const portalR = new THREE.Mesh(portalGeo, portalMat);
+  portalL.position.set(-4.6, 7.6, -2.6);
+  portalR.position.set(4.6, 7.6, -2.6);
+  portalL.rotation.set(0.22, 0.28, 0);
+  portalR.rotation.set(0.22, -0.28, 0);
+  portalL.renderOrder = 6;
+  portalR.renderOrder = 6;
+  root.add(portalL, portalR);
+
+  // 2) 黑帝国巨剑（暗紫能量剑身 + 金色符文脊线，在重击瞬间凌空劈下）
+  const bladePivot = new THREE.Group();
+  bladePivot.position.set(1.8, 5.6, 0.6);
+  const bladeMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0x8e3cff).multiplyScalar(1.45),
+    transparent: true,
+    opacity: 0.88,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const spineMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xffd278).multiplyScalar(1.6),
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const bGeo = new THREE.BoxGeometry(0.95, 0.14, 9.8);
+  const tGeo = new THREE.ConeGeometry(0.68, 2.6, 4).rotateX(Math.PI * 0.5).rotateZ(Math.PI * 0.25);
+  const sGeo = new THREE.BoxGeometry(0.24, 0.18, 9.4);
+  const gGeo = new THREE.BoxGeometry(2.6, 0.28, 0.45);
+  disposables.push(bladeMat, spineMat, bGeo, tGeo, sGeo, gGeo);
+
+  const bMesh = new THREE.Mesh(bGeo, bladeMat);
+  bMesh.position.z = 5.2;
+  const tMesh = new THREE.Mesh(tGeo, bladeMat);
+  tMesh.scale.set(1, 0.24, 1);
+  tMesh.position.z = 11.2;
+  const sMesh = new THREE.Mesh(sGeo, spineMat);
+  sMesh.position.z = 5.1;
+  const gMesh = new THREE.Mesh(gGeo, spineMat);
+  gMesh.position.z = 0.5;
+  bladePivot.add(bMesh, tMesh, sMesh, gMesh);
+  bladePivot.visible = false;
+  bladePivot.renderOrder = 8;
+  root.add(bladePivot);
+
+  let swingAge = 9;
+  let portalScale = 0.82;
+
+  function triggerBladeSlash() {
+    swingAge = 0;
+  }
+
+  function update(dt, elapsedSec, bossPos, bossYaw, isCasting, isImpact, isDead) {
+    if (!bossPos || isDead) {
+      root.visible = false;
+      return;
+    }
+    root.visible = true;
+    root.position.set(bossPos.x, bossPos.y || 0, bossPos.z);
+    root.rotation.y = bossYaw || 0;
+
+    const targetScale = isCasting || isImpact ? 1.18 : 0.78;
+    portalScale += (targetScale - portalScale) * Math.min(1, dt * 5.0);
+    const pulse = 1 + 0.06 * Math.sin(elapsedSec * 3.4);
+    portalL.scale.setScalar(portalScale * pulse);
+    portalR.scale.setScalar(portalScale * pulse);
+    portalL.position.y = 7.5 + 0.25 * Math.sin(elapsedSec * 2.0);
+    portalR.position.y = 7.5 + 0.25 * Math.cos(elapsedSec * 2.0);
+    portalMat.uniforms.uAlpha.value = isCasting || isImpact ? 0.96 : 0.66;
+
+    if (isImpact && swingAge > 0.75) triggerBladeSlash();
+    if (swingAge < 0.58) {
+      swingAge += dt;
+      const p = clamp(swingAge / 0.58, 0, 1);
+      const ease = 1 - Math.pow(1 - p, 3);
+      bladePivot.visible = true;
+      bladePivot.rotation.set(-1.15 + ease * 1.55, 0.45 - ease * 0.95, 0.25);
+      const fade = (1 - Math.max(0, (p - 0.62) / 0.38));
+      bladeMat.opacity = 0.88 * fade;
+      spineMat.opacity = 0.95 * fade;
+    } else {
+      bladePivot.visible = false;
+    }
+  }
+
+  function dispose() {
+    for (const d of disposables) d.dispose();
+  }
+
+  return { root, triggerBladeSlash, update, dispose };
+}

@@ -1,7 +1,7 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=19';
-import { createHdrBloomComposer, createAdaptiveQuality } from './visual-fx.js?v=2';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=20';
+import { createHdrBloomComposer, createAdaptiveQuality } from './visual-fx.js?v=3';
 import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
@@ -96,6 +96,7 @@ export function mount(host, {
       </select>
       <span class="ptr-sep" aria-hidden="true"></span>
       <button type="button" data-demo aria-pressed="true" hidden title="切换先独立机制沙盘后实战印证、仅看沙盘或仅看实战">沙盘→实战</button>
+      <button type="button" data-immersive aria-pressed="false" title="切换魔兽沉浸实战界面（释放 90%+ 三维视野）">沉浸实战</button>
       <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体（支持单击选中/双击跟随）">团队</button>
       <button type="button" data-card aria-pressed="true" title="显示或隐藏右侧机制说明卡">机制卡</button>
       <button type="button" data-style aria-pressed="true" title="切换实景 3D 与像素版">实景 3D</button>
@@ -113,6 +114,7 @@ export function mount(host, {
   const tools = root.querySelector('.raid3d-tools');
   const viewSelect = root.querySelector('select');
   const demoBtn = root.querySelector('[data-demo]');
+  const immersiveBtn = root.querySelector('[data-immersive]');
   const raidBtn = root.querySelector('[data-raid]');
   const cardBtn = root.querySelector('[data-card]');
   const styleBtn = root.querySelector('[data-style]');
@@ -143,6 +145,10 @@ export function mount(host, {
   const demoData = buildBossDemoData(boss.k, isMythicDiff);
   let demoMode = 'auto'; // 'auto' (先独立机制沙盘 → 后实战印证) | 'demo' | 'live'
   let mode = initialMode ? 1 : 0;
+  let immersiveHud = false;
+  let prevCamBeforeImmersive = 'auto';
+  let shakeTimer = 0;
+  let shakeAmp = 0;
   let showRaidFrame = true;
   let showCard = true;
   let chapter = clamp(initialChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
@@ -408,7 +414,246 @@ export function mount(host, {
     ctx.restore();
   }
 
+  function drawImmersiveHud(st, tMs, poses, activeIdx, activeCast, frac, bossAction, raidState) {
+    const D = st.D;
+    ctx.clearRect(0, 0, WIDTH, HEIGHT);
+    raidHitBoxes = [];
+
+    const bar = (x, y, w, h, fill) => {
+      ctx.fillStyle = fill;
+      ctx.fillRect(x, y, w, h);
+    };
+    const label = (text, x, y, size, fill, align = 'left', maxWidth, weight = 600) => {
+      ctx.font = `${weight} ${size}px "Microsoft YaHei", sans-serif`;
+      ctx.fillStyle = fill;
+      ctx.textAlign = align;
+      ctx.textBaseline = 'middle';
+      fillFitText(ctx, text, x, y, maxWidth);
+    };
+    const activeRow = boss.rows?.[activeIdx];
+    const bossPos = poses[0];
+
+    // 1) 左上紧凑 4×3 魔兽小队网格（仅占 196×72 px，支持单击选中与双击跟随）
+    if (raidState?.members?.length) {
+      const cols = 4;
+      const cw = 46, ch = 18, gap = 3;
+      const gx = 14, gy = 14;
+      const rows = Math.ceil(raidState.members.length / cols);
+      const pw = cols * cw + (cols - 1) * gap + 10;
+      const ph = rows * ch + (rows - 1) * gap + 10;
+      ctx.save();
+      ctx.fillStyle = 'rgba(7, 13, 24, 0.78)';
+      ctx.beginPath();
+      ctx.roundRect(gx, gy, pw, ph, 6);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(180, 200, 230, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      const roleColors = ['#3b82f6', '#f97316', '#818cf8', '#22c55e'];
+      raidState.members.forEach((m, idx) => {
+        const c = idx % cols, r = Math.floor(idx / cols);
+        const bx = gx + 5 + c * (cw + gap);
+        const by = gy + 5 + r * (ch + gap);
+        raidHitBoxes.push({ id: m.id, x: bx, y: by, w: cw, h: ch });
+        const hpFrac = clamp((m.hp ?? 100) / 100, 0, 1);
+        const isSel = selectedTarget?.kind === 'raider' && selectedTarget.index === m.id;
+        ctx.fillStyle = '#121826';
+        ctx.fillRect(bx, by, cw, ch);
+        ctx.fillStyle = m.dead ? '#3a1a22' : (roleColors[m.role] || '#64748b');
+        ctx.fillRect(bx, by, cw * hpFrac, ch);
+        if (isSel || hoveredRaidId === m.id) {
+          ctx.strokeStyle = isSel ? '#ffdf85' : '#ffffffaa';
+          ctx.lineWidth = 1.4;
+          ctx.strokeRect(bx + 0.5, by + 0.5, cw - 1, ch - 1);
+        }
+        label(`${['坦', '近', '远', '治'][m.role] || ''}${String(m.id).padStart(2, '0')}`, bx + 4, by + ch * 0.5, 10, '#ffffff', 'left', cw - 6, 700);
+      });
+      ctx.restore();
+    }
+
+    // 2) 左中精简 DBM 即将到来技能倒计时条（最多 3 条，过滤纯数字 ID）
+    const upcoming = [];
+    for (const c of D.casts || []) {
+      if (c[0] > tMs && c[0] - tMs <= 28000 && c[5] !== '点名') {
+        const rawName = (typeof c[2] === 'string' && c[2] && isNaN(Number(c[2])))
+          ? c[2]
+          : (typeof c[3] === 'string' && c[3] && isNaN(Number(c[3])))
+            ? c[3]
+            : (typeof c[5] === 'string' && c[5] && isNaN(Number(c[5])))
+              ? c[5]
+              : '';
+        if (!rawName || upcoming.some(u => u.name === rawName)) continue;
+        upcoming.push({ name: rawName, leftSec: (c[0] - tMs) / 1000, total: 28, color: '#a87bff' });
+        if (upcoming.length >= 3) break;
+      }
+    }
+    if (upcoming.length) {
+      ctx.save();
+      let uy = 98;
+      for (const item of upcoming) {
+        const uw = 204, uh = 22;
+        const pct = clamp(1 - item.leftSec / item.total, 0.08, 1);
+        ctx.fillStyle = 'rgba(10, 14, 24, 0.80)';
+        ctx.beginPath();
+        ctx.roundRect(14, uy, uw, uh, 4);
+        ctx.fill();
+        ctx.fillStyle = item.leftSec < 5 ? 'rgba(232, 76, 61, 0.55)' : 'rgba(130, 92, 232, 0.48)';
+        ctx.beginPath();
+        ctx.roundRect(15, uy + 1, (uw - 2) * pct, uh - 2, 3);
+        ctx.fill();
+        ctx.strokeStyle = item.leftSec < 5 ? '#ff7c66' : 'rgba(184, 150, 255, 0.55)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        label(item.name, 22, uy + uh * 0.5, 11.5, '#f6f9ff', 'left', uw - 56, 600);
+        label(item.leftSec.toFixed(1) + 's', 14 + uw - 8, uy + uh * 0.5, 11.5, '#ffe09c', 'right', 42, 700);
+        uy += uh + 5;
+      }
+      ctx.restore();
+    }
+
+    // 3) 顶部居中魔兽 Raid Warning 悬浮预警文字（无厚重黑栏，直接透出宇宙星空）
+    const warnTitle = bossAction?.overheadCast?.name || activeCast?.name || activeRow?.skill || D.name || boss.label;
+    const warnSub = activeRow?.tip || activeRow?.acts?.[0] || '';
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
+    ctx.shadowBlur = 10;
+    label(warnTitle, WIDTH * 0.5, 34, 26, bossAction?.overheadCast ? '#ffae66' : '#ffe29c', 'center', 680, 700);
+    if (warnSub) {
+      label(warnSub, WIDTH * 0.5, 62, 14, '#eef4ff', 'center', 680, 600);
+    }
+    ctx.restore();
+
+    // 4) 左下角玩家（主坦）魔兽经典圆框血条
+    const tankIdx = D.roles.findIndex((r, i) => i > 0 && r === 0 && poses[i] && !poses[i].stale);
+    const povIdx = typeof camMode === 'number' ? camMode : (tankIdx > 0 ? tankIdx : 1);
+    const povPose = poses[povIdx];
+    const povHp = clamp(povPose?.hp ?? 100, 0, 100);
+    {
+      const fx = 22, fy = 568, fw = 248, fh = 62;
+      ctx.save();
+      ctx.fillStyle = 'rgba(8, 13, 24, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(fx + 28, fy + 6, fw - 28, fh - 12, 8);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(228, 186, 104, 0.72)';
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      // 姓名 + 血条 + 能量条
+      label(`${JOBS[D.roles[povIdx]] || '队员'} · ${povIdx}号`, fx + 68, fy + 19, 12.5, '#ffe8b2', 'left', 120, 700);
+      label(`${povHp.toFixed(0)}%`, fx + fw - 10, fy + 19, 12, '#e2f8ec', 'right', 48, 700);
+      bar(fx + 66, fy + 30, fw - 76, 12, '#1f2b24');
+      bar(fx + 66, fy + 30, (fw - 76) * (povHp / 100), 12, '#22c55e');
+      bar(fx + 66, fy + 45, fw - 76, 6, '#172538');
+      bar(fx + 66, fy + 45, (fw - 76) * (0.45 + 0.35 * Math.sin(tMs * 0.002)), 6, '#38bdf8');
+
+      // 圆形职业徽章框
+      ctx.beginPath();
+      ctx.arc(fx + 32, fy + fh * 0.5, 27, 0, Math.PI * 2);
+      ctx.fillStyle = '#15253f';
+      ctx.fill();
+      ctx.lineWidth = 2.6;
+      ctx.strokeStyle = '#e5b85c';
+      ctx.stroke();
+      label(['坦', '近', '远', '治'][D.roles[povIdx]] || '战', fx + 32, fy + fh * 0.5 + 1, 20, '#8fe8ff', 'center', 40, 700);
+      ctx.restore();
+    }
+
+    // 5) 右下角首领魔兽金龙目标框 + 集成施法火花条
+    {
+      const fx = WIDTH - 270, fy = 568, fw = 248, fh = 62;
+      const bossHp = clamp(bossPos?.hp ?? 100, 0, 100);
+      const bossEnergy = clamp(Math.round((tMs * 0.012) % 100), 0, 100);
+      ctx.save();
+      ctx.fillStyle = 'rgba(12, 10, 22, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(fx, fy + 6, fw - 28, fh - 12, 8);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(240, 186, 86, 0.82)';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      label(D.name || boss.label, fx + 12, fy + 19, 13, '#ffdf95', 'left', 136, 700);
+      label(`${bossHp.toFixed(1)}%`, fx + fw - 66, fy + 19, 12, '#ffe4da', 'right', 52, 700);
+      bar(fx + 10, fy + 30, fw - 76, 12, '#3a161c');
+      bar(fx + 10, fy + 30, (fw - 76) * (bossHp / 100), 12, '#dc4c3e');
+      bar(fx + 10, fy + 45, fw - 76, 6, '#231636');
+      bar(fx + 10, fy + 45, (fw - 76) * (bossEnergy / 100), 6, '#a855f7');
+
+      // 首领金龙徽章圆框
+      ctx.beginPath();
+      ctx.arc(fx + fw - 32, fy + fh * 0.5, 27, 0, Math.PI * 2);
+      ctx.fillStyle = '#251436';
+      ctx.fill();
+      ctx.lineWidth = 2.8;
+      ctx.strokeStyle = '#f5c45e';
+      ctx.stroke();
+      label('☠', fx + fw - 32, fy + fh * 0.5 + 1, 22, '#ffd88a', 'center', 40, 700);
+
+      // 集成施法条 + 火花
+      const oh = bossAction?.overheadCast;
+      if (oh) {
+        const cy = fy + 64, ch = 22, cw = fw - 28;
+        const pct = clamp(oh.pct, 0, 1);
+        ctx.fillStyle = 'rgba(16, 11, 8, 0.92)';
+        ctx.beginPath();
+        ctx.roundRect(fx, cy, cw, ch, 5);
+        ctx.fill();
+        ctx.fillStyle = oh.accent || '#f59e0b';
+        ctx.beginPath();
+        ctx.roundRect(fx + 1.5, cy + 1.5, Math.max(4, (cw - 3) * pct), ch - 3, 4);
+        ctx.fill();
+        // 读条前沿火花
+        const sparkX = fx + 1.5 + (cw - 3) * pct;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(sparkX - 1.5, cy + 1, 3, ch - 2);
+        ctx.strokeStyle = '#ffd278';
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.roundRect(fx, cy, cw, ch, 5);
+        ctx.stroke();
+        label(oh.name, fx + 8, cy + ch * 0.5, 11.5, '#ffffff', 'left', cw - 52, 700);
+        label(oh.left, fx + cw - 7, cy + ch * 0.5, 11.5, '#fff4cc', 'right', 42, 700);
+      }
+      ctx.restore();
+    }
+
+    // 6) 底部居中精简字幕条（仅教学模式有旁白时显示，不挡两侧圆框）
+    if (mode === 0 && activeRow) {
+      const sub = activeSubtitle(activeRow, frac);
+      if (sub?.text) {
+        ctx.save();
+        ctx.font = '600 17px "Microsoft YaHei", sans-serif';
+        const maxTextW = 640;
+        const lines = wrapText(ctx, sub.text, maxTextW, 2);
+        const widest = Math.max(...lines.map(ln => ctx.measureText(ln).width));
+        const bw = Math.min(680, widest + 34);
+        const bh = lines.length > 1 ? 50 : 38;
+        const bx = (WIDTH - bw) * 0.5;
+        const by = HEIGHT - bh - 16;
+        ctx.fillStyle = 'rgba(7, 15, 28, 0.84)';
+        ctx.beginPath();
+        ctx.roundRect(bx, by, bw, bh, 8);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(231, 181, 90, 0.42)';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const lh = 21;
+        const sy = by + bh * 0.5 - ((lines.length - 1) * lh) * 0.5;
+        lines.forEach((ln, i) => ctx.fillText(ln, WIDTH * 0.5, sy + i * lh));
+        ctx.restore();
+      }
+    }
+  }
+
   function drawHud(st, tMs, poses, G, activeIdx, activeCast, frac, mediaTime, resolved, bossAction, raidState) {
+    if (immersiveHud) {
+      drawImmersiveHud(st, tMs, poses, activeIdx, activeCast, frac, bossAction, raidState);
+      return;
+    }
     const D = st.D;
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
     try {
@@ -1209,10 +1454,19 @@ export function mount(host, {
     lastDist = camDist;
 
     const horiz = camDist * Math.cos(camPitch);
+    let shakeX = 0, shakeY = 0, shakeZ = 0;
+    if (shakeTimer > 0 && !exporting && (camMode === 'wow' || immersiveHud)) {
+      shakeTimer = Math.max(0, shakeTimer - dt);
+      const decay = shakeTimer / 0.24;
+      const mag = shakeAmp * decay * decay;
+      shakeX = Math.sin(now * 0.085) * mag;
+      shakeY = Math.cos(now * 0.11) * mag * 0.7;
+      shakeZ = Math.sin(now * 0.072 + 1.3) * mag;
+    }
     camera.position.set(
-      targetX + horiz * Math.sin(camYaw),
-      Math.max(2.6, targetY + camDist * Math.sin(camPitch)),
-      targetZ + horiz * Math.cos(camYaw)
+      targetX + horiz * Math.sin(camYaw) + shakeX,
+      Math.max(2.6, targetY + camDist * Math.sin(camPitch) + shakeY),
+      targetZ + horiz * Math.cos(camYaw) + shakeZ
     );
     camera.lookAt(targetX, targetY, targetZ);
 
@@ -1260,7 +1514,7 @@ export function mount(host, {
     }
 
     if (st.skin?.enabled) {
-      st.skin.sync(dt, tMs, camera, {
+      const syncInfo = st.skin.sync(dt, tMs, camera, {
         highQuality: quality === 0,
         shadows: adaptiveQuality.shadows && quality === 0,
         cutDepth: camMode !== 'auto' ? camDist : 0,
@@ -1269,6 +1523,10 @@ export function mount(host, {
         poses,
         paused: Boolean(media?.paused || media?.ended),
       });
+      if (syncInfo?.impactTriggered && !exporting && (camMode === 'wow' || immersiveHud)) {
+        shakeTimer = 0.24;
+        shakeAmp = 0.34;
+      }
     }
 
     const useBloom = Boolean(st.skin?.enabled && adaptiveQuality.bloom && quality === 0);
@@ -1508,6 +1766,31 @@ export function mount(host, {
       autoCamReady = false;
       syncDemoBtn();
       wake(350);
+    });
+  }
+  if (immersiveBtn) {
+    listen(immersiveBtn, 'click', () => {
+      immersiveHud = !immersiveHud;
+      immersiveBtn.setAttribute('aria-pressed', String(immersiveHud));
+      if (immersiveHud) {
+        prevCamBeforeImmersive = camMode;
+        if (camMode === 'auto') {
+          camMode = 'wow';
+          customCam = false;
+          panned = false;
+          viewSelect.value = 'wow';
+        }
+        flashToast('已切换魔兽沉浸实战界面');
+      } else {
+        if (camMode === 'wow' && prevCamBeforeImmersive === 'auto') {
+          camMode = 'auto';
+          customCam = false;
+          panned = false;
+          viewSelect.value = 'auto';
+        }
+        flashToast('已恢复机制教学界面');
+      }
+      wake(400);
     });
   }
   if (raidBtn) {
