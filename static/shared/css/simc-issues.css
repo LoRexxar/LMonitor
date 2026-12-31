@@ -18,7 +18,7 @@
 }
 @container (width > 820px) {
     .simc-ranking-panel .simc-leaderboard:has(.simc-flag) {
-        grid-template-columns:46px fit-content(210px) fit-content(130px) fit-content(164px) fit-content(120px) minmax(0,1fr);
+        --rank-spec-limit:210px;
     }
 }
 @container (390px < width <= 820px) {

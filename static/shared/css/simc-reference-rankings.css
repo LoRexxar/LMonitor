@@ -76,9 +76,11 @@
 .simc-leaderboard :is(th,td) { padding:7px 8px; text-align:left; border-bottom:1px solid var(--rule); vertical-align:middle; }
 .simc-leaderboard th { color:var(--rank-muted); font-size:12px; font-weight:600; }
 @container (width > 820px) {
+    .simc-leaderboard[data-ptr] .rank-build .rank-resource-label { word-break:keep-all; }
+    .simc-leaderboard[data-ptr] { --rank-talent-limit:108px; }
     .simc-ranking-panel .simc-leaderboard {
         display:grid;
-        grid-template-columns:46px fit-content(152px) fit-content(130px) fit-content(164px) fit-content(120px) minmax(0,1fr);
+        grid-template-columns:46px fit-content(var(--rank-spec-limit,152px)) fit-content(130px) fit-content(var(--rank-talent-limit,124px)) fit-content(120px) minmax(0,1fr);
     }
     .simc-leaderboard :is(thead,tbody,tr) {
         display:grid; grid-template-columns:subgrid; grid-column:1/-1;
@@ -151,7 +153,7 @@
 @container (max-width:820px) {
     .simc-ranking-panel .simc-leaderboard { display:block; }
     .simc-leaderboard tbody {
-        display:grid; grid-template-columns:32px minmax(0,1fr) minmax(0,1.7fr) minmax(0,1fr);
+        display:grid; grid-template-columns:32px minmax(0,1fr) minmax(0,min(35cqi,152px)) minmax(0,1fr);
         column-gap:4px;
     }
     .simc-leaderboard thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
