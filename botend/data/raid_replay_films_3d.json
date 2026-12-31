@@ -8,6 +8,56 @@
     "lesson": "raid-replays/gearhold/mythic/2910/3d-lesson-d0bf31023cb1f4f9e92a1d79558ef9838bc9c5d701a88f79596ba5a3784a3f5a.mp4",
     "quiet": "raid-replays/gearhold/mythic/2910/3d-quiet-ed136c6591f372da598a5c355d02678d6f09b337dcf58d9c5540866b253181dc.mp4"
   },
+  "the-tidebound-grotto/mythic/3379": {
+    "full": "raid-replays/the-tidebound-grotto/mythic/3379/3d-full-74280f1101b4d16afd24a42f6e192755d81a08c3f95e888d706ed73cfc9a119c.mp4",
+    "lesson": "raid-replays/the-tidebound-grotto/mythic/3379/3d-lesson-d1e7047d4b7b3aaba5ee73480dd967fb847c10f883ccdc6bdb3a670e44be62cc.mp4",
+    "quiet": "raid-replays/the-tidebound-grotto/mythic/3379/3d-quiet-776e6c3e0f688fb9aa0c10711eb46ff34ef261831062662829aa9e1f22e58c79.mp4"
+  },
+  "the-unbinding-of-kithix/mythic/3513": {
+    "full": "raid-replays/the-unbinding-of-kithix/mythic/3513/3d-full-abd77247c4800c586d6822be24db414c53114c50a54f7f3946243d47840e3269.mp4",
+    "lesson": "raid-replays/the-unbinding-of-kithix/mythic/3513/3d-lesson-bbc4f6d33c0c3cb855e328e803ce1ee69bd8a95cc82fdeacfcb260c114ef8b3e.mp4",
+    "quiet": "raid-replays/the-unbinding-of-kithix/mythic/3513/3d-quiet-40f4eb3504e767393e67433929da9a0b2c61426477a7dd7469e3ba724d3c81e8.mp4"
+  },
+  "venomous-abyss/mythic/41": {
+    "full": "raid-replays/venomous-abyss/mythic/41/3d-full-0ee7d9b2562aaf5fd9755e011c17c43678bee05edc9a15e1be1c125da1b01a42.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/41/3d-lesson-641fa58811d8613019401b7518555e94755faf7250514dae321e84c61cf6e0be.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/41/3d-quiet-bae185307b88d6535beb5e5c63058881ae973b54261cd8cad23b3bcded6e9b0f.mp4"
+  },
+  "venomous-abyss/mythic/50": {
+    "full": "raid-replays/venomous-abyss/mythic/50/3d-full-78f8394ccac08da6ab19bc1fa52e4b93f5fc0fa0342ab9379426ef39031097b2.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/50/3d-lesson-e23726be485fea7a5947a8cd6773cdefc96df760cf969065721b3d5ad9c17381.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/50/3d-quiet-94d69374e75cb949f5be7b07e3a548ee928b668b2b790baf099b7161c607c89a.mp4"
+  },
+  "venomous-abyss/mythic/59": {
+    "full": "raid-replays/venomous-abyss/mythic/59/3d-full-8dcc9b1726ea852ab285cd801960069ad375408edd8d608ff9f57db47de530a5.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/59/3d-lesson-4b2fbb03e1205d320ff98e89c35b4892d14a1aa7b16435ac2d114a075a264426.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/59/3d-quiet-5478dd8430e1499469081f21517fa0295b76284ae8f2373176e51b743ba61a53.mp4"
+  },
+  "venomous-abyss/mythic/64": {
+    "full": "raid-replays/venomous-abyss/mythic/64/3d-full-601182f990dd3a30877a78424ae490fe1715a12d44f3ef1dc6f141d4ae83da71.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/64/3d-lesson-69b004be834ba2994a85980568fb7fd6d1f975658c6b448a748857c16eaf2880.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/64/3d-quiet-f5e8323f527c64e6760d7882f6c61f6777de8bdece4479d978169d1829e10a3b.mp4"
+  },
+  "venomous-abyss/mythic/69": {
+    "full": "raid-replays/venomous-abyss/mythic/69/3d-full-25cca0209b42066189f3ffcbc47a09b336f49f23406dcf4a797e2d1505d4e7d2.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/69/3d-lesson-117c0f774cc303ec1e0e3914833028b8b2b32bde3f6cf3859cf435b98e9b7864.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/69/3d-quiet-8cae8c5483293cee5d786a061fb080904f936e839aba21147b6b3fbc78b51693.mp4"
+  },
+  "venomous-abyss/mythic/71": {
+    "full": "raid-replays/venomous-abyss/mythic/71/3d-full-3eddb4fd4243f273bdedbe72047480e5ff604c2fb19f8833b7207c34c1a18bfd.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/71/3d-lesson-588d69e52272c8040b80ffc9a255c50b78741a6e5fa3ad2e68d4a6cfb605ae5c.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/71/3d-quiet-c1e1ed11e5dba83f82585bb21d98d8e8a7ea91f0ae199f6f5bc0657c9074deb4.mp4"
+  },
+  "venomous-abyss/mythic/77": {
+    "full": "raid-replays/venomous-abyss/mythic/77/3d-full-a0b4be2c826ed2dace437553c443f9b51ca731b0995ef467d313ceb14b8b6848.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/77/3d-lesson-14f8f5328791cdd3a537800def14237bf7ab0d5653a48c2024e791743581451b.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/77/3d-quiet-373b2ecc82a285170159375523e58e14207ccd8ce73349e557fa86bfb684b922.mp4"
+  },
+  "venomous-abyss/mythic/78": {
+    "full": "raid-replays/venomous-abyss/mythic/78/3d-full-b89404f363cad62bb4b5ff0b4ab9f759507288d04fbe3ed86cfb119c3b17d50b.mp4",
+    "lesson": "raid-replays/venomous-abyss/mythic/78/3d-lesson-f81164e954025071fde4aff5d17537109aa8b2fd6bdfb85d665b7ad541d99239.mp4",
+    "quiet": "raid-replays/venomous-abyss/mythic/78/3d-quiet-7e589ab6aff492b9595186b92bb818007a28e5326c51745820e5c745098b7411.mp4"
+  },
   "worldcore/heroic/2902": {
     "full": "raid-replays/worldcore/heroic/2902/3d-full-725dfc6689a6471a22afb42a272bb4afd814d3eb2dd650437ab3759f00069e27.mp4",
     "lesson": "raid-replays/worldcore/heroic/2902/3d-lesson-d4d6330c3a09289ba0cd9d62c0785b3a7d8a416e1785cd7517eb50a7a94b80e7.mp4",
