@@ -2,7 +2,7 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from './models.js?v=live26';
+import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } from './models.js?v=live29';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -508,31 +508,7 @@ export async function attachReal3dSkin(engine, scanned, {
 
   const parsedMap = new Map();
   async function decodeFile(filename, active) {
-    const url = urlFor(filename);
-    const local = modelUrl(filename, null, base);
-    let bytes;
-    if (logRoster && url !== local) {
-      // 慢请求不取消正常回源机会。本站同款文件先完成时中止另一路，避免重复解析。
-      let timer, retry;
-      const due = new Promise(resolve => { retry = resolve; });
-      const transfer = new AbortController();
-      const stop = () => transfer.abort();
-      active.addEventListener('abort', stop, {once:true});
-      try {
-        timer = setTimeout(retry, 4000);
-        bytes = await Promise.any([
-          fetchGlbBytes(url, transfer.signal).catch(error => { retry(); throw error; }),
-          due.then(() => {
-            active.throwIfAborted();
-            return fetchGlbBytes(local, transfer.signal);
-          }),
-        ]);
-      } finally {
-        clearTimeout(timer);
-        active.removeEventListener('abort', stop);
-        stop();
-      }
-    } else bytes = await fetchGlbBytes(url, active);
+    const bytes = await fetchModelBytes(filename, assetMap, base, active);
     active?.throwIfAborted();
     return new Promise((resolve, reject) => loader.parse(bytes.slice(0), base, resolve, reject));
   }

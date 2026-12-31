@@ -1,7 +1,7 @@
 import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
-import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes } from '../models.js?v=live28';
+import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live29';
 import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -2858,30 +2858,29 @@ export async function attachPtrReal3dSkin({
   const base = assetBase.endsWith('/') ? assetBase : assetBase + '/';
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const loader = new GLTFLoader();
-  const urlFor = filename => modelUrl(filename, assetMap, base);
-
   const parsedMap = new Map();
-  async function loadGlb(filename) {
+  async function loadGlb(filename, priority = 'high') {
     if (parsedMap.has(filename)) return parsedMap.get(filename);
-    const bytes = await fetchGlbBytes(urlFor(filename), signal);
+    const bytes = await fetchModelBytes(filename, assetMap, base, signal, priority);
     signal?.throwIfAborted();
     const gltf = await new Promise((resolve, reject) => loader.parse(bytes.slice(0), base, resolve, reject));
     parsedMap.set(filename, gltf);
     return gltf;
   }
 
-  // 第一阶段优先拉起场地、主首领与本团所需英雄模型，首帧即呈现完整 3D。
+  // 第一阶段仅阻塞场地与主首领（2910 附带 1 个残影基准英雄），首帧秒出实景 3D；
+  // 团员传奇英雄与小怪模型在第二阶段后台并发拉取并无缝替换，避免首屏长时间卡死。
   const heroKeys = raiderEntries.map((entry, idx) => heroKeyForRole(entry.role, idx));
   const stage1Files = [...new Set([
     cfg.arena,
     ...(cfg.primaryFiles || []),
-    ...heroKeys.map(k => HERO_DEFS[k].file),
+    ...(D.key === 2910 && HERO_DEFS[heroKeys[0] || 'alleria'] ? [HERO_DEFS[heroKeys[0] || 'alleria'].file] : []),
   ].filter(Boolean))];
 
   let loaded = 0;
   onProgress?.(`正在加载实景场地与首领模型 (0/${stage1Files.length})…`);
   await Promise.all(stage1Files.map(async fname => {
-    await loadGlb(fname);
+    await loadGlb(fname, 'high');
     loaded++;
     onProgress?.(`正在加载实景场地与首领模型 (${loaded}/${stage1Files.length})…`);
   }));
@@ -3075,30 +3074,40 @@ export async function attachPtrReal3dSkin({
     return actor;
   }
 
-  // 4. 英雄团员（复用 9 位魔兽传奇英雄模型）
+  // 4. 英雄团员（复用 9 位魔兽传奇英雄模型，支持首帧后渐进无缝替换）
   const ringGeo = new THREE.RingGeometry(0.84, 1.04, 28).rotateX(-Math.PI / 2);
+  function buildRaiderActor(gltf, hDef, entry, idx) {
+    const actor = prepareActor(gltf, hDef.h, null, 0.02);
+    const footRing = new THREE.Mesh(
+      ringGeo,
+      new THREE.MeshBasicMaterial({
+        color: ROLE_COLORS[entry.role] || 0x4cc9ff,
+        transparent: true, opacity: entry.isPlayer ? 0.0 : 0.48,
+        side: THREE.DoubleSide, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      })
+    );
+    footRing.position.y = 0.14;
+    actor.root.add(footRing);
+    actor.footRing = footRing;
+    actor.mixer.update((idx * 0.37) % 3.0);
+    return actor;
+  }
   const raiderSlots = raiderEntries.map((entry, idx) => {
     const hKey = heroKeys[idx];
     const hDef = HERO_DEFS[hKey];
     const gltf = parsedMap.get(hDef.file);
-    const actor = gltf ? prepareActor(gltf, hDef.h, null, 0.02) : null;
-    if (actor) {
-      const footRing = new THREE.Mesh(
-        ringGeo,
-        new THREE.MeshBasicMaterial({
-          color: ROLE_COLORS[entry.role] || 0x4cc9ff,
-          transparent: true, opacity: entry.isPlayer ? 0.0 : 0.48,
-          side: THREE.DoubleSide, depthWrite: false,
-          polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
-        })
-      );
-      footRing.position.y = 0.14;
-      actor.root.add(footRing);
-      actor.footRing = footRing;
-      actor.mixer.update((idx * 0.37) % 3.0);
-    }
+    const actor = gltf ? buildRaiderActor(gltf, hDef, entry, idx) : null;
     return { ...entry, idx, hKey, actor };
   });
+  function hydrateRaiderActors() {
+    for (const s of raiderSlots) {
+      if (s.actor) continue;
+      const hDef = HERO_DEFS[s.hKey];
+      const gltf = parsedMap.get(hDef.file);
+      if (gltf) s.actor = buildRaiderActor(gltf, hDef, s, s.idx);
+    }
+  }
 
   // 5. 2905 泰坦火炮实体替换
   const cannonActors = [];
@@ -3169,16 +3178,18 @@ export async function attachPtrReal3dSkin({
   }
   applyModeState();
 
-  // 第二阶段在后台加载本场小怪模型和泰坦火炮，加载完成立刻无缝切换。
+  // 第二阶段在后台并发加载英雄团员、小怪模型和泰坦火炮，加载完成立刻无缝切换。
   const bgFiles = [...new Set([
+    ...heroKeys.map(k => HERO_DEFS[k].file),
     ...Object.values(cfg.models).map(m => m.file),
     ...(cfg.cannonFile ? [cfg.cannonFile] : []),
   ])].filter(f => !parsedMap.has(f));
 
   const readyAll = Promise.all(bgFiles.map(async fname => {
     try {
-      await loadGlb(fname);
+      await loadGlb(fname, 'auto');
       if (!disposed) {
+        hydrateRaiderActors();
         buildCannons();
         applyModeState();
         onAsyncReady?.();

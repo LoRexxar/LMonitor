@@ -114,7 +114,7 @@ def track(request, digest):
     for group in catalog():
         for boss in group["bosses"]:
             url = boss.get("live", {}).get("data", "")
-            if boss.get("logScene") and url.endswith(f"/data-{digest}.json.gz"):
+            if url.endswith(f"/data-{digest}.json.gz"):
                 return track_data(url, digest)
     raise Http404
 

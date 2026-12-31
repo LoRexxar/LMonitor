@@ -1,6 +1,6 @@
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=15';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=16';
 import { buildBossDemoData, computeBossDemoCamera } from './demo-registry.js?v=5';
 import {
   activeFocalRaiders,
@@ -1544,7 +1544,10 @@ export function mount(host, {
       populateRaiderSelect(first.D);
       if (style === 'real3d') {
         const sk = await ensureSkin(currentStage, false);
-        if (!sk) style = 'pixel';
+        if (!sk && !signal.aborted) {
+          style = 'pixel';
+          onStyle?.('pixel', '实景 3D 模型加载失败，已切回像素版');
+        }
       }
       syncStyleBtn(false);
       fit();

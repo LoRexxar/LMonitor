@@ -574,11 +574,11 @@ export function mountedFigures(track,noiseMap,signal,redraw) {
     const fallback=createFigures(track,noiseMap), pending=new Map(), releases=[];
     function request(file) {
         if(!pending.has(file)) pending.set(file,(async()=>{
-            const [{GLTFLoader},{clone},{fetchGlbBytes}]=await Promise.all([
-                import('./GLTFLoader.js'),import('./SkeletonUtils.js'),import('./models.js?v=live26')
+            const [{GLTFLoader},{clone},{fetchModelBytes}]=await Promise.all([
+                import('./GLTFLoader.js'),import('./SkeletonUtils.js'),import('./models.js?v=live29')
             ]);
             signal.throwIfAborted();
-            const bytes=await fetchGlbBytes(track.assets[file],signal);
+            const bytes=await fetchModelBytes(file,track.assets,new URL('./assets/',import.meta.url).href,signal);
             signal.throwIfAborted();
             const manager=new T.LoadingManager();
             manager.setURLModifier(url=>{

@@ -1,6 +1,6 @@
 // 单首领场地沿用日志原点和码数。岩壁、台基及远景仅作方向参照，不参与机制结算。
 import * as T from './three.module.min.js';
-import {Relief,mountedFigures,heights} from './raid-figures.js?v=tactics30';
+import {Relief,mountedFigures,heights} from './raid-figures.js?v=tactics31';
 import {pixelBoard} from './raid-pixel.js?v=tactics30';
 
 const tau=Math.PI*2;

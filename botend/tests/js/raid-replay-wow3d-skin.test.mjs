@@ -219,3 +219,61 @@ test('日志场地切场撤销成员加载，不等待不响应取消的解码�
   await Promise.resolve();
   assert.equal(parsed.size, 0);
 });
+
+test('fetchModelBytes 在 OSS 卡顿或失败时自动回退本站静态 GLB，连续超时触发会话熔断', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const glb = new Uint32Array([0x46546c67, 2, 12]).buffer;
+  const { fetchModelBytes, resetModelSourceState } = await import(
+    'data:text/javascript;base64,' + Buffer.from(models).toString('base64')
+  );
+  resetModelSourceState();
+  const seen = [];
+  const ossSignals = [];
+  const map = {
+    'arena_2905.glb': 'https://oss.example.test/raid-replays/assets/arena_2905-a.glb.gz',
+    'boss_vixilath.glb': 'https://oss.example.test/raid-replays/assets/boss_vixilath-b.glb.gz',
+    'hero_turalyon.glb': 'https://oss.example.test/raid-replays/assets/hero_turalyon-c.glb.gz',
+  };
+  const original = globalThis.fetch;
+  const originalLocation = globalThis.location;
+  try {
+    globalThis.location = { origin: 'https://wowdaily.cn' };
+    globalThis.fetch = async (url, { signal }) => {
+      seen.push(url);
+      if (url.startsWith('https://oss.example.test/')) {
+        ossSignals.push(signal);
+        // 模拟 OSS TCP 挂起不回响应头，直到被回退逻辑中止
+        return await new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+        });
+      }
+      return new Response(glb);
+    };
+
+    const ctrl = new AbortController();
+    // 第 1 次：OSS 挂起 4s 后竞速回退本站静态并取消 OSS 挂起连接
+    const p1 = fetchModelBytes('arena_2905.glb', map, '/static/portal/raid3d/assets/', ctrl.signal, 'high', { raceMs: 4000 });
+    t.mock.timers.tick(4000);
+    const b1 = await p1;
+    assert.equal(b1.byteLength, 12);
+    assert.equal(ossSignals[0].aborted, true);
+    assert.ok(seen.includes('/static/portal/raid3d/assets/arena_2905.glb?v=v3'));
+
+    // 第 2 次：再次超时，累计 2 次后触发会话熔断
+    const p2 = fetchModelBytes('boss_vixilath.glb', map, '/static/portal/raid3d/assets/', ctrl.signal, 'high', { raceMs: 4000 });
+    t.mock.timers.tick(4000);
+    const b2 = await p2;
+    assert.equal(b2.byteLength, 12);
+    assert.equal(ossSignals[1].aborted, true);
+
+    // 第 3 次：熔断期内直接走本站静态，不再尝试 OSS
+    const before = seen.length;
+    const b3 = await fetchModelBytes('hero_turalyon.glb', map, '/static/portal/raid3d/assets/', ctrl.signal, 'auto', { raceMs: 4000 });
+    assert.equal(b3.byteLength, 12);
+    assert.deepEqual(seen.slice(before), ['/static/portal/raid3d/assets/hero_turalyon.glb?v=v3']);
+  } finally {
+    resetModelSourceState();
+    globalThis.fetch = original;
+    globalThis.location = originalLocation;
+  }
+});

@@ -698,11 +698,9 @@ class ReplayMediaTests(SimpleTestCase):
         boss = {"live": {"data": url}}
         with patch.object(raid_replays, "catalog", return_value=[{"bosses": [boss]}]):
             with self.assertRaises(Http404):
-                call()
-            boss["logScene"] = True
-            with self.assertRaises(Http404):
                 call("f" * 64)
             self.fetch.assert_not_called()
+            # 烈毒之渊常规 12.1 场次（非 logScene）同样允许同站轨迹备用回源
             origin = self.fetch.return_value = Mock(status=200, headers={"Content-Length": str(len(body))})
             origin.read.return_value = body
             response = call()
@@ -710,12 +708,14 @@ class ReplayMediaTests(SimpleTestCase):
             self.assertIn("no-store", response["Cache-Control"])
             self.assertEqual(self.fetch.call_args.args, ("GET", url))
             self.assertFalse(self.fetch.call_args.kwargs["redirect"])
+            boss["logScene"] = True
+            self.assertEqual(call().content, body)
             origin.read.return_value = body[:-1] + b"x"
             self.assertEqual(call().status_code, 502)
             origin.headers["Content-Length"] = str(4 * 1024 * 1024 + 1)
             self.assertEqual(call().status_code, 502)
-            self.assertEqual(origin.read.call_count, 2)
-            self.assertEqual(origin.release_conn.call_count, 3)
+            self.assertEqual(origin.read.call_count, 3)
+            self.assertEqual(origin.release_conn.call_count, 4)
 
     def test_open_seek_and_eof(self):
         for interval, start, end in ((None, 0, 1048575), ("bytes=0-", 0, 1048575),

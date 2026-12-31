@@ -6,6 +6,15 @@ const CACHE_NAME = 'wowdaily-raid3d-glb-v2';
 // 切换首领时复用解压结果，按内容地址合并请求。
 const glbByteCache = new Map();
 const glbInFlight = new Map();
+const OSS_RACE_MS = 4000;
+const OSS_BYPASS_MS = 120000;
+let ossFailures = 0;
+let ossBypassUntil = 0;
+
+export function resetModelSourceState() {
+  ossFailures = 0;
+  ossBypassUntil = 0;
+}
 
 export const HERO_DEFS = {
   turalyon: { file: 'hero_turalyon.glb', h: 2.55 },
@@ -367,13 +376,52 @@ function validModel(buf) {
 // 预取只准备字节。邻场不创建 WebGL、解码贴图、加载音频或整场录像。
 export async function warmModels(key, map, base, signal, neighbor = false) {
   const cfg = BOSS_CONFIGS[key];
-  if (!cfg || signal.aborted) return;
-  const fetchFile = (name, priority) => fetchGlbBytes(modelUrl(name, map, base), signal, priority);
+  if (!cfg || signal?.aborted) return;
+  const fetchFile = (name, priority) => fetchModelBytes(name, map, base, signal, priority);
   const tasks = [cfg.arena, ...cfg.primaryFiles].map(name => fetchFile(name, neighbor ? 'low' : 'high'));
   if (!neighbor) {
     for (const {file} of Object.values(HERO_DEFS)) tasks.push(fetchFile(file, 'auto'));
   }
   await Promise.allSettled(tasks);
+}
+
+// OSS 节点间歇卡死时在超时窗内自动竞速回退到同源静态 GLB，连续超时则短期熔断。
+export async function fetchModelBytes(name, map, base, signal, priority = 'auto', { raceMs = OSS_RACE_MS } = {}) {
+  const primary = modelUrl(name, map, base);
+  const local = modelUrl(name, null, base);
+  if (glbByteCache.has(primary)) return glbByteCache.get(primary);
+  if (glbByteCache.has(local)) return glbByteCache.get(local);
+  if (primary === local || Date.now() < ossBypassUntil) {
+    return fetchGlbBytes(local, signal, priority);
+  }
+  const transfer = new AbortController();
+  const stop = () => transfer.abort();
+  signal?.addEventListener('abort', stop, { once: true });
+  let timer, triggerFallback;
+  const fallbackDue = new Promise(resolve => { triggerFallback = resolve; });
+  try {
+    timer = setTimeout(triggerFallback, raceMs);
+    const ossTask = fetchGlbBytes(primary, transfer.signal, priority).then(bytes => {
+      ossFailures = 0;
+      ossBypassUntil = 0;
+      return bytes;
+    }).catch(err => {
+      triggerFallback();
+      throw err;
+    });
+    const localTask = fallbackDue.then(() => {
+      signal?.throwIfAborted();
+      return fetchGlbBytes(local, transfer.signal, priority).then(bytes => {
+        if (++ossFailures >= 2) ossBypassUntil = Date.now() + OSS_BYPASS_MS;
+        return bytes;
+      });
+    });
+    return await Promise.any([ossTask, localTask]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', stop);
+    stop();
+  }
 }
 
 async function decodeMaybeGzip(arrayBuffer) {

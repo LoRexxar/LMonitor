@@ -398,6 +398,7 @@
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
   let sceneStyle = 'real3d';
+  let preferVideo = false;
   const hasLiveScene = (b = boss, g = current) => !!(b?.live || g?.ptr);
   const isPtrScene = (b = boss, g = current) => !!(g?.ptr && !b?.live);
   const failedVoices = new Set();
@@ -633,6 +634,7 @@
   }
   retry.onclick = reloadVideo;
   cancel.onclick = () => {
+    preferVideo = true;
     if (preparing) leavePreparation();
     else if (scene) returnToVideo();
   };
@@ -814,8 +816,8 @@
       else modules.push('encounter-director.js?v=live28', 'lesson-plans.js?v=live28');
     }
     if (style === 'real3d') {
-      modules.push('wow3d-skin.js?v=live26', 'GLTFLoader.js', 'SkeletonUtils.js');
-      import(sceneModule('models.js?v=live28')).then(({warmModels}) =>
+      modules.push('wow3d-skin.js?v=live29', 'GLTFLoader.js', 'SkeletonUtils.js');
+      import(sceneModule('models.js?v=live29')).then(({warmModels}) =>
         warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
     }
     for (const name of modules) {
@@ -837,7 +839,7 @@
       if (owner !== scene || signal.aborted || document.hidden || sceneStyle !== 'real3d' ||
           network?.saveData || /^(slow-)?[23]g$/.test(network?.effectiveType) ||
           source?.waiting || v.seeking || (!owner.ptrScene && v.readyState < 3)) return;
-      import(sceneModule('models.js?v=live28')).then(({warmModels}) =>
+      import(sceneModule('models.js?v=live29')).then(({warmModels}) =>
         warmModels(next.k, raid3dAssetMap, host.dataset.assets, signal, true)).catch(() => {});
     };
     setTimeout(() => {
@@ -846,10 +848,10 @@
       else idle();
     }, 2500);
   }
-  // 脚本就绪并不表示轨迹正文已经到达。仅日志课的目录轨迹有本站备用入口。
+  // 脚本就绪并不表示轨迹正文已经到达。所有 12.1 目录轨迹均支持本站 5 秒备用回源。
   async function sceneTrack(owner, currentBoss) {
     const url = currentBoss.live.data, {signal} = owner.controller;
-    const match = currentBoss.logScene && url.match(/\/data-([a-f0-9]{64})\.json\.gz$/);
+    const match = url.match(/\/data-([a-f0-9]{64})\.json\.gz$/);
     if (!match) return fetch(url, {signal, credentials:'omit'});
     const transfer = new AbortController();
     const abort = () => transfer.abort();
@@ -918,10 +920,10 @@
       owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
       try {
         if (desiredStyle === 'real3d') {
-          import(sceneModule('models.js?v=live28')).then(({ warmModels }) =>
+          import(sceneModule('models.js?v=live29')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=23'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=24'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -974,7 +976,8 @@
         owner.ready = true;
         if (wasPlaying && movie.paused) play();
         warmNeighbor(owner);
-      } catch {
+      } catch (err) {
+        if (!owner.controller.signal.aborted) console.error('12.2 实景 3D 加载失败:', err);
         if (owner === preparing) stopPreparation(owner, '3D 场景加载失败');
         else fallback(owner, '3D 画面不可用');
       }
@@ -998,7 +1001,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics32') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics33') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
@@ -1121,7 +1124,8 @@
       owner.ready = true;
       warmNeighbor(owner);
       syncModeButtons();
-    } catch {
+    } catch (err) {
+      if (!owner.controller.signal.aborted) console.error('3D 场景加载失败:', err);
       if (owner === preparing) stopPreparation(owner, '3D 场景加载失败');
       else fallback(owner, '3D 画面不可用');
     }
@@ -1130,10 +1134,14 @@
   function playing() {
     return !v.paused || !!source?.run;
   }
-  $('#liveView').onclick = () => mountScene('real3d');
-  if ($('#pixelView')) $('#pixelView').onclick = () => mountScene('pixel');
-  if ($('#practiceMode')) $('#practiceMode').onclick = () => current.ptr ? practicePTR() : mountScene(sceneStyle, { openPicker: true, forceFull: true });
+  $('#liveView').onclick = () => { preferVideo = false; mountScene('real3d'); };
+  if ($('#pixelView')) $('#pixelView').onclick = () => { preferVideo = false; mountScene('pixel'); };
+  if ($('#practiceMode')) $('#practiceMode').onclick = () => {
+    preferVideo = false;
+    return current.ptr ? practicePTR() : mountScene(sceneStyle, { openPicker: true, forceFull: true });
+  };
   $('#filmView').onclick = () => {
+    preferVideo = true;
     if (preparing) return leavePreparation();
     if (scene) returnToVideo();
   };
@@ -1498,6 +1506,7 @@
     let step = !cue || cue === 'all' ? null : Number(cue.replace(/^full-/, ''));
     if (bosses[pos].hasCourse && bosses[pos].cycles && step !== null && params.get('cut') !== 'cycle')
       step = bosses[pos].rows.findIndex(r => r.original === step);
+    preferVideo = Boolean(state.video);
     sceneStyle = state.style || 'real3d';
     choose(pos, Number(full), step, false, state.video);
   }
@@ -1511,7 +1520,7 @@
   bossSelect.onchange = difficulty.onchange = () => {
     const variants = entries[+bossSelect.value];
     const next = variants.find(v => v.group.difficulty === difficulty.value) || variants[0];
-    const video = hasLiveScene() && !scene && !preparing;
+    const video = preferVideo && hasLiveScene() && !scene && !preparing;
     const depth = history.state?.depth;
     selectVariant(next);
     const full = !!next.clip.films.full && (mode || !next.clip.films.lesson);
@@ -1568,6 +1577,7 @@
     }, '');
     selectVariant(variant);
     const fragment = link(clip, full ? (step === null ? 'all' : 'full-' + step) : step);
+    preferVideo = false;
     sceneStyle = 'real3d';
     history.pushState({depth:1, role}, '', fragment);
     choose(index, Number(full), step, !!button.closest('.focus'));
