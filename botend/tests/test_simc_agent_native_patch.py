@@ -19,6 +19,20 @@ class MidnightPatchManifestTests(SimpleTestCase):
     revision = '3071974863886fe9e79f88f6c6b2dad9f69034e3'
     patches = Path(__file__).resolve().parents[2] / 'simc_patches'
 
+    def test_71601_preserves_default_chain_and_appends_class_fixes_once(self):
+        from simc_patches.variants.enhancement125 import variant
+
+        suffix = (self.patches / 'variants' / 'midnight71601' / 'combined.patch').read_bytes().replace(b'\r\n', b'\n')
+        self.assertEqual(hashlib.sha256(suffix).hexdigest(),
+                         'cec7eb80d0b6f00eed819927c133b37a33dc66d1fe4a602c1b151cf338cd1c8f')
+        contents, = agent._native_patch_candidates(variant.REV)
+        self.assertTrue(contents.endswith(suffix))
+        self.assertEqual(hashlib.sha256(contents[:-len(suffix)]).hexdigest(),
+                         '0b09611b552da70d5a21a54cb8c5cd866874e3d2e12c9ecb9efa4fd4a2b24d00')
+        self.assertEqual(hashlib.sha256(contents).hexdigest(), variant.DEFAULT_PATCH)
+        for revision in (None, self.revision, 'a' * 40):
+            self.assertNotIn(suffix, agent._read_simc_native_patch(revision))
+
     def test_complete_manifest_and_exact_agent_binding(self):
         folder = self.patches / 'compatibility' / self.revision
         raw = (folder / 'manifest.json').read_bytes()

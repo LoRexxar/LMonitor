@@ -1,0 +1,199 @@
+--- a/engine/class_modules/sc_druid.cpp
++++ b/engine/class_modules/sc_druid.cpp
+@@ -639,6 +639,7 @@
+     action_t* memory_of_ysera_heal;
+     action_t* rampant_thorn;  // mid2 4pc
+     action_t* spirits_wrath;  // wild guardian 1 damage
++    action_t* spirits_wrath_2pc;  // mid3 2pc
+     action_t* sundering_roar_thrash;
+     action_t* thrash_flashing;
+     action_t* vicious_brambles;  // wild guardian 2 damage
+@@ -2176,7 +2177,10 @@
+     if ( dot_ext > 0_ms )
+     {
+       range::for_each( BASE::p()->dot_lists.dreadful_wound, [ this ]( dot_t* d ) {
+-        d->adjust_duration( dot_ext, max_ext );
++        // The cap applies to time added since the last application or refresh.
++        const auto extension = std::min( dot_ext, max_ext - d->get_extra_time() );
++        if ( extension > 0_ms )
++          d->adjust_duration( extension );
+       } );
+     }
+ 
+@@ -2445,11 +2449,17 @@
+     return s->chain_target == 0 ? BASE::attack_direct_power_coefficient( s ) : aoe_coeff;
+   }
+ 
++  void execute() override
++  {
++    BASE::execute();
++    if ( BASE::hit_any_target )
++      BASE::p()->buff.killing_strikes->trigger( this );
++  }
++
+   void impact( action_state_t* s ) override
+   {
+     BASE::impact( s );
+ 
+-    BASE::p()->buff.killing_strikes->trigger( this );
+     BASE::p()->buff.ruthless_aggression->trigger( this );
+   }
+ };
+@@ -2827,10 +2837,11 @@
+ 
+     if ( p()->active.unseen_swipe->target_list().size() > UNSEEN_SWIPE_TARGETS )
+     {
+-      snapshot_and_execute( p()->active.unseen_swipe, nullptr, false, [ this, cp, energy_mod ]( auto, auto to ) {
++      snapshot_and_execute( p()->active.unseen_swipe, nullptr, false, [ this, cp, energy_mod, _tar ]( auto, auto to ) {
+         auto state = cast_state( to );
+         state->combo_points = cp;
+         state->energy_mod = energy_mod;
++        state->target = _tar;
+       } );
+     }
+     else
+@@ -5483,6 +5494,12 @@
+       name_str_reporting = "Heal";
+ 
+       target = p;
++    }
++
++    // The damage pulse passes its enemy target to execute_action.
++    void set_target( player_t* ) override
++    {
++      druid_heal_t::set_target( player );
+     }
+   };
+ 
+@@ -5795,6 +5812,8 @@
+ 
+     p()->buff.gory_fur_ironfur->trigger( this );
+ 
++    const bool spirit_active = p()->buff.answered_calling_summon->check();
++
+     // Check before spending Rage. This cast can earn the last shard for the next cast.
+     const bool release_shards = !background && dark_shards_to_release > 0 &&
+                                 p()->buff.dark_shard->check() >= dark_shards_to_release;
+@@ -5815,8 +5834,12 @@
+       }
+     }
+ 
+-    if ( p()->buff.dream_conduit->consume( this ) )
++    const bool conduit = p()->buff.dream_conduit->consume( this ) > 0;
++    if ( conduit )
+       consume_rage_wild_guardian( 1.0 );
++
++    if ( !background && p()->active.spirits_wrath_2pc && ( spirit_active || conduit ) )
++      p()->active.spirits_wrath_2pc->execute();
+   }
+ 
+   void consume_resource() override
+@@ -6177,8 +6200,8 @@
+ // Spirit's Wrath ===========================================================
+ struct spirits_wrath_t final : public bear_attack_t
+ {
+-  spirits_wrath_t( druid_t* p )
+-    : bear_attack_t( "spirits_wrath", p, p->find_spell( 1308093 ) )
++  spirits_wrath_t( std::string_view n, druid_t* p )
++    : bear_attack_t( n, p, p->find_spell( 1308093 ) )
+   {
+     proc = true;
+     travel_delay = SPIRIT_WRATH_DELAY;
+@@ -11686,7 +11709,8 @@
+       {
+         if ( auto excess = dot->current_stack() - orig_max_stack; excess > 0 )
+         {
+-          auto damage = dot->tick_damage_over_remaining_time( excess );
++          // The remaining damage helper uses result_raw, which excludes the stack multiplier.
++          auto damage = dot->tick_damage_over_remaining_time( 1 ) * excess;
+           active.sundering_roar_thrash->execute_on_target( dot->target, damage );
+           dot->decrement( excess );
+           dot->max_stack = orig_max_stack;
+@@ -12169,6 +12193,12 @@
+ 
+   if ( talent.wild_guardian_1->ok() )
+     active.spirits_wrath = get_secondary_action<spirits_wrath_t>( "spirits_wrath", this );
++
++  if ( sets->has_set_bonus( DRUID_GUARDIAN, MID3, B2 ) )
++  {
++    active.spirits_wrath_2pc = get_secondary_action<spirits_wrath_t>( "spirits_wrath_2pc", this );
++    active.spirits_wrath_2pc->base_multiplier *= sets->set( DRUID_GUARDIAN, MID3, B2 )->effectN( 2 ).percent();
++  }
+ 
+   if ( talent.wild_guardian_2->ok() )
+   {
+@@ -14221,7 +14251,8 @@
+     return base_spell;
+ 
+   for ( const auto& eff : passive_spell->effects() )
+-    if ( eff.type() == E_APPLY_AURA && eff.subtype() == A_OVERRIDE_ACTION_SPELL )
++    if ( eff.type() == E_APPLY_AURA && ( eff.subtype() == A_OVERRIDE_ACTION_SPELL ||
++         ( passive_spell == spec.wild_guardian_buff && eff.subtype() == A_OVERRIDE_ACTION_SPELL_TRIGGERED ) ) )
+       if ( eff.misc_value1() == as<int>( base_spell->id() ) || base_spell->affected_by( eff ) )
+         return find_spell( as<unsigned>( eff.base_value() ) );
+ 
+--- a/engine/class_modules/sc_shaman.cpp
++++ b/engine/class_modules/sc_shaman.cpp
+@@ -6881,6 +6881,19 @@
+   {
+     background = true;
+     callbacks = false;
++
++    spell_power_mod.direct = data().effectN( 1 ).sp_coeff();
++    base_aoe_multiplier = data().effectN( 2 ).sp_coeff() / data().effectN( 1 ).sp_coeff();
++  }
++
++  void execute() override
++  {
++    shaman_spell_t::execute();
++
++    if ( p()->sets->has_set_bonus( SHAMAN_ELEMENTAL, MID3, B4 ) )
++    {
++      p()->buff.elemental_void->trigger();
++    }
+   }
+ };
+ 
+@@ -7356,9 +7369,11 @@
+     shaman_spell_t::execute();
+     bool ancestral_swiftness_consumed = had_ancestral_swiftness_buff && !p()->buff.ancestral_swiftness->check();
+ 
+-    if ( void_surge_active )
++    // Void Surge buff does not get eaten, if it procced during the cast or Ancestral Swiftness was consumed
++    if ( void_surge_active && !ancestral_swiftness_consumed && time_to_execute == 0_ms )
+     {
+       p()->action.void_meteor->execute_on_target( execute_state->target );
++      p()->buff.void_surge->decrement();
+     }
+ 
+     if ( is_variant( spell_variant::NORMAL ) && p()->talent.master_of_the_elements->ok() )
+@@ -7372,11 +7387,6 @@
+          p()->buff.lava_surge->check() )
+     {
+       p()->buff.lava_surge->decrement();
+-    }
+-
+-    if ( void_surge_active && !p()->lava_surge_during_lvb && p()->buff.void_surge->up() )
+-    {
+-      p()->buff.void_surge->decrement();
+     }
+ 
+     p()->lava_surge_during_lvb = false;
+@@ -12188,7 +12198,6 @@
+   }
+ 
+   action.void_meteor->execute_on_target( target );
+-  buff.elemental_void->trigger();
+ }
+ 
+ void shaman_t::trigger_elemental_assault( const action_state_t* state )
+--- a/engine/class_modules/paladin/sc_paladin_retribution.cpp
++++ b/engine/class_modules/paladin/sc_paladin_retribution.cpp
+@@ -365,6 +365,7 @@
+ {
+   if ( talents.expurgation->ok() )
+   {
++    active.expurgation->set_target( target );
+     auto e_state = static_cast<paladin_action_state_t<expurgation_data_t>*>( active.expurgation->get_state() );
+     e_state->damage_mult = effectiveness;
+     e_state->target      = target;

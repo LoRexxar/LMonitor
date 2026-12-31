@@ -154,10 +154,12 @@ def _native_patch_binding(revision: str | None) -> tuple[bytes, bool]:
             raise APIError('SimC native patch replacement hash mismatch')
         if revision == '5ed15ac26a4bc46af5a8047d27c13142d4461f63':
             from simc_patches.variants.enhancement125 import variant
-            suffix = path.parent / 'variants' / 'enhancement125' / 'default.patch'
-            if suffix.is_symlink() or not suffix.is_file():
-                raise APIError('missing managed 71601 patch')
-            adapted += suffix.read_bytes().replace(b'\r\n', b'\n')
+            variants = path.parent / 'variants'
+            for suffix in (variants / 'enhancement125' / 'default.patch',
+                           variants / 'midnight71601' / 'combined.patch'):
+                if suffix.is_symlink() or not suffix.is_file():
+                    raise APIError('missing managed 71601 patch')
+                adapted += suffix.read_bytes().replace(b'\r\n', b'\n')
             if hashlib.sha256(adapted).hexdigest() != variant.DEFAULT_PATCH:
                 raise APIError('71601 native patch digest mismatch')
         return adapted, True
