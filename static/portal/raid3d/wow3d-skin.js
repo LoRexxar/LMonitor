@@ -3,39 +3,95 @@ import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
 import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } from './models.js?v=live30';
+import {
+  createStudioEnvironment,
+  createCosmicSkyDome,
+  applyBossRimShader,
+  createHdrBloomComposer,
+  createAdaptiveQuality,
+} from './ptr/visual-fx.js?v=2';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 
 
-// 在同一光照下保留各厅的冷暖差异。原像素场景的动态技能点光源继续工作。
-function sceneLighting(scene, root, cfg) {
+// 在同一光照下保留各厅的冷暖差异，升级 PMREM IBL、2048 实时柔影与洞窟天球；原像素场景动态技能点光源继续工作。
+function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform, useSkyDome = true) {
   const originalFog = scene.fog;
   const originalSky = scene.background;
+  const originalEnv = scene.environment;
+  const originalEnvIntensity = scene.environmentIntensity;
+  const originalShadowEnabled = renderer.shadowMap.enabled;
+  const originalShadowType = renderer.shadowMap.type;
   const lights = scene.children.filter(o => o.isHemisphereLight || o.isDirectionalLight);
   const visible = lights.map(o => o.visible);
   const accent = new THREE.Color(cfg.rimColor);
   const haze = new THREE.Color(cfg.haze);
-  const sky = haze.clone().multiplyScalar(0.86);
-  const fog = new THREE.Fog(haze, 12, 115);
-  const ambient = new THREE.HemisphereLight(0xf2f5ff, 0xb7bdc7, 2.16);
-  ambient.groundColor.lerp(haze, 0.12);
-  const key = new THREE.DirectionalLight(0xfff3dc, 3.16);
-  key.position.set(-64, 120, 66);
-  const rim = new THREE.DirectionalLight(accent.lerp(new THREE.Color(0xc9e4ff), 0.78), 1.30);
-  rim.position.set(-42, 21, -48);
-  root.add(ambient, key, rim);
+  const deepSky = haze.clone().multiplyScalar(0.38).lerp(new THREE.Color(0x06100e), 0.55);
+  const fog = new THREE.Fog(haze.clone().multiplyScalar(0.80), 28, 185);
+
+  const studioEnv = createStudioEnvironment(renderer, cfg);
+  const skyDome = useSkyDome ? createCosmicSkyDome(bossKey, cfg, timeUniform) : null;
+  if (skyDome) root.add(skyDome.mesh);
+
+  const hemiSky = new THREE.Color(0xdce8f4).lerp(accent, 0.22);
+  const hemiGround = haze.clone().multiplyScalar(0.45).lerp(new THREE.Color(0x16201e), 0.52);
+  const ambient = new THREE.HemisphereLight(hemiSky, hemiGround, 1.04);
+
+  const key = new THREE.DirectionalLight(0xfff1dc, 3.24);
+  key.position.set(-48, 92, 54);
+  key.castShadow = useSkyDome;
+  if (useSkyDome) {
+    key.shadow.mapSize.set(2048, 2048);
+    Object.assign(key.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 10, far: 215 });
+    key.shadow.bias = -0.00055;
+    key.shadow.normalBias = 0.055;
+  }
+
+  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xc9e4ff), 0.55), 1.52);
+  rim.position.set(42, 24, -48);
+  root.add(ambient, key, key.target, rim);
+
+  let shadowsActive = useSkyDome;
+
   return {
     enable(on) {
       lights.forEach((light, i) => { light.visible = !on && visible[i]; });
       scene.fog = on ? fog : originalFog;
-      scene.background = on ? sky : originalSky;
+      if (useSkyDome) scene.background = on ? deepSky : originalSky;
+      scene.environment = on ? studioEnv.texture : originalEnv;
+      if ('environmentIntensity' in scene) {
+        scene.environmentIntensity = on ? 0.64 : (originalEnvIntensity ?? 1);
+      }
+      if (useSkyDome) {
+        renderer.shadowMap.enabled = on ? shadowsActive : originalShadowEnabled;
+        renderer.shadowMap.type = on ? THREE.PCFSoftShadowMap : originalShadowType;
+        key.castShadow = on && shadowsActive;
+      }
+    },
+    setShadows(on) {
+      if (!useSkyDome) return;
+      const next = Boolean(on);
+      if (next === shadowsActive) return;
+      shadowsActive = next;
+      renderer.shadowMap.enabled = next;
+      key.castShadow = next;
+      renderer.shadowMap.needsUpdate = true;
     },
     adjust(camera) {
       // 跟随镜头时压低远处墙体反差，全景抬高时把雾推到队伍背后。
       const height = Math.max(0, camera.position.y);
-      fog.near = 16 + height * 1.07;
-      fog.far = fog.near + 138 + height * 0.76;
+      fog.near = 28 + height * 1.15;
+      fog.far = fog.near + 175 + height * 0.90;
+      skyDome?.sync(camera);
+    },
+    dispose() {
+      studioEnv.dispose();
+      skyDome?.dispose();
+      if (useSkyDome) {
+        renderer.shadowMap.enabled = originalShadowEnabled;
+        renderer.shadowMap.type = originalShadowType;
+      }
     },
   };
 }
@@ -560,9 +616,10 @@ export async function attachReal3dSkin(engine, scanned, {
     o.receiveShadow = true;
     o.castShadow = false;
     if (o.material) {
-      o.material.color.set(cfg.stone).lerp(neutral, 0.42);
-      o.material.roughness = 0.96;
-      o.material.metalness = 0;
+      o.material.color.set(cfg.stone).lerp(neutral, 0.26);
+      o.material.roughness = 0.76;
+      o.material.metalness = 0.14;
+      if ('envMapIntensity' in o.material) o.material.envMapIntensity = 0.82;
       tuneMat(o.material);
       const index = arena.parser.associations.get(o.material.map)?.textures;
       if (cfg.moss !== undefined && index === cfg.moss) {
@@ -607,7 +664,14 @@ export async function attachReal3dSkin(engine, scanned, {
   abyssFloor.position.y = cfg.pool ? -3.8 : -24;
   skinRoot.add(abyssFloor);
 
-  const lighting = sceneLighting(scene, skinRoot, cfg);
+  const vfxTime = { value: 0 };
+  const bossRimPow = { value: 0.46 };
+  const lighting = sceneLighting(scene, skinRoot, renderer, B.key, cfg, vfxTime, !logRoster);
+  const bloomComposer = !logRoster ? createHdrBloomComposer(renderer) : null;
+  const mobileDevice = typeof matchMedia === 'function' && (matchMedia('(pointer: coarse)').matches || (typeof innerWidth === 'number' && innerWidth < 768));
+  const adaptiveQuality = !logRoster
+    ? createAdaptiveQuality({ initialTier: mobileDevice ? 0 : 2, locked: Boolean(engine.G?.exportDt) })
+    : null;
   const shots = makeShotSkin(scanned.shots);
   const contacts = contactShadows(scanned.npcEntries.length + scanned.raiderEntries.length);
   skinRoot.add(contacts.mesh);
@@ -627,7 +691,7 @@ export async function attachReal3dSkin(engine, scanned, {
   const fadeCache = new WeakMap();
   const createdActors = [];
 
-  function prepareActor(gltf, targetHeight, tintColor = null, sinkY = 0, tintIntensity = 0.04) {
+  function prepareActor(gltf, targetHeight, tintColor = null, sinkY = 0, tintIntensity = 0.04, isBoss = false) {
     const root = new THREE.Group();
     const model = SkeletonUtils.clone(gltf.scene);
     model.updateMatrixWorld(true);
@@ -639,15 +703,19 @@ export async function attachReal3dSkin(engine, scanned, {
     model.position.y = -box.min.y * scale - sinkY;
     model.traverse(o => {
       if (!o.isMesh) return;
-      o.castShadow = false;
+      o.castShadow = !logRoster;
       o.receiveShadow = true;
       o.frustumCulled = false;
       if (o.material) {
+        o.material = o.material.clone();
+        if (typeof o.material.roughness === 'number') o.material.roughness = Math.min(o.material.roughness, 0.78);
+        if (typeof o.material.metalness === 'number') o.material.metalness = Math.max(o.material.metalness, 0.14);
+        if ('envMapIntensity' in o.material) o.material.envMapIntensity = 1.15;
         if (tintColor !== null && tintColor !== undefined) {
-          o.material = o.material.clone();
           o.material.emissive = new THREE.Color(tintColor);
           o.material.emissiveIntensity = tintIntensity;
         }
+        if (isBoss) applyBossRimShader(o.material, cfg.rimColor, bossRimPow);
         tuneMat(o.material);
       }
     });
@@ -671,16 +739,19 @@ export async function attachReal3dSkin(engine, scanned, {
         pick.timeScale = timeScale;
         return;
       }
-      if (curAct) curAct.fadeOut(0.10);
+      const fadeDur = (name === 'Death' || force) ? 0.08 : 0.16;
       pick.reset();
+      pick.enabled = true;
       pick.timeScale = timeScale;
-      pick.fadeIn(0.10).play();
       if (name === 'Death') {
         pick.setLoop(THREE.LoopOnce);
         pick.clampWhenFinished = true;
       } else {
         pick.setLoop(THREE.LoopRepeat);
       }
+      pick.play();
+      if (curAct && curAct !== pick) curAct.crossFadeTo(pick, fadeDur, name !== 'Death');
+      else pick.fadeIn(fadeDur);
       curAct = pick;
       curName = name;
       lastSwitch = nowSec;
@@ -748,7 +819,7 @@ export async function attachReal3dSkin(engine, scanned, {
     }
     let actor = pool.find(a => !a._inUse);
     if (!actor) {
-      actor = prepareActor(gltf, mdef.h, mdef.tint ?? null, mdef.sink ?? 0, mdef.tintI ?? 0.04);
+      actor = prepareActor(gltf, mdef.h, mdef.tint ?? null, mdef.sink ?? 0, mdef.tintI ?? 0.04, mkey === cfg.bossModel);
       actor.shadowRadius = clamp(mdef.h * 0.49, 1.2, 8);
       pool.push(actor);
     }
@@ -1154,11 +1225,36 @@ export async function attachReal3dSkin(engine, scanned, {
   }
 
   const origRendererRender = renderer.render.bind(renderer);
+  const drawSize = new THREE.Vector2();
+  let inBloomPass = false;
   renderer.render = function (sc, cam) {
+    if (inBloomPass) return origRendererRender(sc, cam);
     const auto=sc===scene && cam===engine.camera;
     if (auto && !engine.G.panels && engine.G.lessonLens) cam=engine.G.lessonLens;
-    if (sc === scene) syncBeforeRender(cam);
-    const result = origRendererRender(sc, cam);
+    if (sc === scene) {
+      vfxTime.value = elapsedSec;
+      if (adaptiveQuality) lighting.setShadows(adaptiveQuality.shadows && engine.G.fx !== false);
+      syncBeforeRender(cam);
+    }
+    let result;
+    const canBloom = Boolean(
+      bloomComposer && enabled && sc === scene && !engine.G.panels &&
+      adaptiveQuality?.bloom && engine.G.fx !== false && renderer.getRenderTarget() === null
+    );
+    if (canBloom) {
+      renderer.getDrawingBufferSize(drawSize);
+      bloomComposer.setSize(drawSize.x, drawSize.y, 1);
+      const t0 = performance.now();
+      inBloomPass = true;
+      try {
+        bloomComposer.render(sc, cam, { bloom: true, bloomStrength: 0.28, exposure: 1.04 });
+      } finally {
+        inBloomPass = false;
+      }
+      if (!engine.G.exportDt) adaptiveQuality.sample(performance.now() - t0);
+    } else {
+      result = origRendererRender(sc, cam);
+    }
     if (detailReady && enabled && auto) {
       const now = performance.now();
       if (now >= nextCheck) {
@@ -1177,6 +1273,8 @@ export async function attachReal3dSkin(engine, scanned, {
     document.removeEventListener('visibilitychange', hideDetail);
     renderer.render = origRendererRender;
     lighting.enable(false);
+    lighting.dispose();
+    bloomComposer?.dispose();
     shots?.dispose();
     contacts.mesh.dispose();
     renderer.localClippingEnabled = origLocalClipping;

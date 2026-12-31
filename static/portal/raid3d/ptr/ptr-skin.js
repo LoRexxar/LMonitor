@@ -3,7 +3,13 @@ import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
 import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live30';
 import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
-import { createStudioEnvironment, createCosmicSkyDome } from './visual-fx.js?v=1';
+import {
+  createStudioEnvironment,
+  createCosmicSkyDome,
+  createArenaVista,
+  applyBossRimShader,
+  createCombatActionVfx,
+} from './visual-fx.js?v=2';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -3074,15 +3080,18 @@ export async function attachPtrReal3dSkin({
   const contacts = contactShadows(npcGroups.length + raiderEntries.length + 8);
   skinRoot.add(contacts.mesh);
 
+  const bossRimPow = { value: 0.52 };
+  const arenaVista = createArenaVista(D.key, cfg, D.map?.radius || 52, vfxTime);
+  const combatVfx = createCombatActionVfx(glowTex);
   const targetRing = createTargetRing();
   const playerRing = createPlayerRing();
   const bossCastAura = createBossCastAura(cfg.rimColor, glowTex, vfxTime);
   const ambientMotes = createAmbientMotes(cfg.rimColor, D.map?.radius || 52, glowTex);
-  skinRoot.add(targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
+  skinRoot.add(arenaVista.root, combatVfx.root, targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
 
   // 2. 骨骼模型工厂
   const createdActors = [];
-  function prepareActor(gltf, targetHeight, tintColor = null, sinkY = 0, tintIntensity = 0.04) {
+  function prepareActor(gltf, targetHeight, tintColor = null, sinkY = 0, tintIntensity = 0.04, isBoss = false) {
     const root = new THREE.Group();
     const model = SkeletonUtils.clone(gltf.scene);
     model.updateMatrixWorld(true);
@@ -3106,6 +3115,7 @@ export async function attachPtrReal3dSkin({
           o.material.emissive = new THREE.Color(tintColor);
           o.material.emissiveIntensity = tintIntensity;
         }
+        if (isBoss) applyBossRimShader(o.material, cfg.rimColor, bossRimPow);
         tuneMat(o.material);
       }
     });
@@ -3178,7 +3188,8 @@ export async function attachPtrReal3dSkin({
     }
     let actor = pool.find(a => !a._inUse);
     if (!actor) {
-      actor = prepareActor(gltf, mdef.h, mdef.tint ?? null, mdef.sink ?? 0, mdef.tintI ?? 0.04);
+      const isBossModel = mkey === cfg.bossModel;
+      actor = prepareActor(gltf, mdef.h, mdef.tint ?? null, mdef.sink ?? 0, mdef.tintI ?? 0.04, isBossModel);
       actor.shadowRadius = clamp(mdef.h * 0.44, 1.3, 7.5);
       actor.ringRadius = clamp(mdef.h * 0.34, 1.5, 5.4);
       pool.push(actor);
@@ -3313,6 +3324,20 @@ export async function attachPtrReal3dSkin({
   }));
 
   const projVec = new THREE.Vector3();
+  const HERO_SLASH_COLORS = {
+    turalyon: 0xffd268,
+    liadrin: 0xffb84d,
+    arator: 0xffe082,
+    valeera: 0xff4d72,
+    thrall: 0x52d6ff,
+  };
+  const HERO_BOLT_COLORS = {
+    khadgar: 0xb084ff,
+    alleria: 0x7be8ff,
+    tyrande: 0x62f2b4,
+    velen: 0xffe89c,
+  };
+  let lastBossSlashAt = -9;
 
   function sync(dt, simTime, camera, opts = {}) {
     if (!enabled || disposed) return;
@@ -3321,6 +3346,7 @@ export async function attachPtrReal3dSkin({
     vfxTime.value = elapsedSec;
     mechVfx.syncColors();
     ambientMotes.update(realDt);
+    arenaVista.update(elapsedSec);
     if (opts.shadows !== undefined) lighting.setShadows(opts.shadows);
     lighting.adjust(camera, npcGroups[0]?.root?.visible ? npcGroups[0].root.position : null);
 
@@ -3335,6 +3361,8 @@ export async function attachPtrReal3dSkin({
 
     const simDeltaMs = lastSimTime >= 0 ? Math.abs(simTime - lastSimTime) : 0;
     const simJumped = simDeltaMs > 260;
+    if (simJumped) combatVfx.clear();
+    else combatVfx.update(realDt);
     if (simDeltaMs > 0.5) simStallSec = 0;
     else simStallSec += realDt;
     const explicitPaused = Boolean(opts.paused) && !opts.heroMoving;
@@ -3461,6 +3489,15 @@ export async function attachPtrReal3dSkin({
       if (g.index === 0) {
         bossCastAura.update(realDt, !isDead && isCasting, g.root.position.x, g.root.position.y, g.root.position.z, actor.ringRadius, actor.targetHeight);
         lighting.pulseSpell(!isDead && isCasting, !isDead && isImpact, g.root.position, realDt);
+        const rimTarget = isDead ? 0.0 : isImpact ? 1.48 : isCasting ? 1.15 : 0.56;
+        bossRimPow.value += (rimTarget - bossRimPow.value) * Math.min(1, realDt * 8);
+        if (!isDead && isImpact && elapsedSec - lastBossSlashAt > 0.72) {
+          lastBossSlashAt = elapsedSec;
+          combatVfx.spawnSlash(
+            g.root.position.x, g.root.position.y + Math.min(3.0, actor.targetHeight * 0.30), g.root.position.z,
+            actor.smoothYaw || 0, actor.ringRadius * 1.48, cfg.rimColor || 0xd378ff, 0.38, 0.16
+          );
+        }
       }
     }
 
@@ -3615,6 +3652,14 @@ export async function attachPtrReal3dSkin({
           if (inMelee) {
             const phase = (elapsedSec + s.index * 0.53) % 1.85;
             s.actor.setAnim(phase < 1.25 ? 'Attack' : 'Stand', elapsedSec, false, 0.95);
+            if (phase < 0.35 && elapsedSec - (s._lastVfxAt ?? -9) > 1.35) {
+              s._lastVfxAt = elapsedSec;
+              const yaw = s.actor.smoothYaw || 0;
+              combatVfx.spawnSlash(
+                s.root.position.x + Math.sin(yaw) * 0.9, 1.35, s.root.position.z + Math.cos(yaw) * 0.9,
+                yaw, s.role === 0 ? 2.45 : 2.15, HERO_SLASH_COLORS[s.hKey] || 0x7be8ff, 0.32, 0.22
+              );
+            }
           } else {
             s.actor.setAnim('Stand', elapsedSec, false, 1.0);
           }
@@ -3626,6 +3671,18 @@ export async function attachPtrReal3dSkin({
             const phase = (elapsedSec + s.index * 0.67) % 2.65;
             const releaseAnim = s.hKey === 'alleria' ? 'Attack' : 'Cast';
             s.actor.setAnim(phase < 1.7 ? 'CastReady' : releaseAnim, elapsedSec, false, 0.95);
+            if (phase >= 1.72 && phase < 2.15 && elapsedSec - (s._lastVfxAt ?? -9) > 2.05) {
+              s._lastVfxAt = elapsedSec;
+              const isHeal = s.role === 3;
+              const tankSlot = isHeal ? raiderSlots.find(r => r.role === 0 && r.root?.visible) : null;
+              const tx = tankSlot ? tankSlot.root.position.x : (bossPos3?.x ?? 0);
+              const tz = tankSlot ? tankSlot.root.position.z : (bossPos3?.z ?? 0);
+              const ty = tankSlot ? 1.5 : Math.min(4.6, (bossActor?.targetHeight || 9) * 0.44);
+              combatVfx.spawnBolt(
+                s.root.position.x, 1.65, s.root.position.z,
+                tx, ty, tz, HERO_BOLT_COLORS[s.hKey] || 0xb084ff, 0.44
+              );
+            }
           } else {
             s.actor.setAnim('Stand', elapsedSec, false, 1.0);
           }
@@ -3696,6 +3753,8 @@ export async function attachPtrReal3dSkin({
     enabled = false;
     lighting.enable(false);
     lighting.dispose();
+    arenaVista.dispose();
+    combatVfx.dispose();
     contacts.mesh.dispose();
     renderer.toneMapping = origToneMapping;
     renderer.toneMappingExposure = origExposure;

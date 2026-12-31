@@ -326,7 +326,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live30');
+      skinMod ??= await import('./wow3d-skin.js?v=live31');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
@@ -1243,7 +1243,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       loadTracks(trackResponse),
       boss.k === 78 ? import('./ultrax.js?v=live28') : null,
       !boss.cycles ? null : ultrax ? import('./ultrax-director.js?v=live29') : import('./encounter-director.js?v=live29'),
-      exporting ? null : import('./ptr/sandbox-host.js?v=5').catch(err => {
+      exporting ? null : import('./ptr/sandbox-host.js?v=6').catch(err => {
         console.warn('[raid3d] sandbox-host load failed:', err);
         return null;
       }),

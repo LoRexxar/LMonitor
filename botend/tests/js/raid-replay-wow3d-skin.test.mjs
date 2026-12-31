@@ -74,6 +74,7 @@ const skinSrc = (await readFile(new URL('wow3d-skin.js', root), 'utf8'))
   .replace(/import \* as THREE from '\.\/three\.module\.min\.js';/, 'const THREE = {};')
   .replace(/import \{ GLTFLoader \} from '\.\/GLTFLoader\.js';/, 'const GLTFLoader = class {};')
   .replace(/import .* from '\.\/models\.js[^']*';/, () => models)
+  .replace(/import \{[\s\S]*?\} from '\.\/ptr\/visual-fx\.js[^']*';/, '')
   .replace(/import \* as SkeletonUtils from '\.\/SkeletonUtils\.js';/, 'const SkeletonUtils = {};');
 const { supportsReal3d, scanVoxelScene, actionTimeline, alignArena, loadLogRoster } = await import(
   'data:text/javascript;base64,' + Buffer.from(skinSrc + '\nexport { actionTimeline, alignArena, loadLogRoster };').toString('base64')

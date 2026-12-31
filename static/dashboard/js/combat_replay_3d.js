@@ -1,7 +1,7 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live30';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live30';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live31';
 import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics30';
 
 const $ = id => document.getElementById(id);

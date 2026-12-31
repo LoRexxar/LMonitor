@@ -3,7 +3,7 @@
 // 后 32% 无缝退让露出底层真实日志 3D 战斗印证；Mode 1（完整录像）与机制练习完全交还原生引擎。
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=18';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=19';
 import { buildBossDemoData, computeBossDemoCamera, hasBossDemo } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {

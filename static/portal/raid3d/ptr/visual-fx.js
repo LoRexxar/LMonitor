@@ -172,10 +172,19 @@ void main() {
     float er = hash21(ec);
     float spark = step(0.955, er) * exp(-dot(el, el) * 38.0) * smoothstep(-0.05, 0.25, elev) * smoothstep(0.65, 0.15, elev);
     col += vec3(1.0, 0.72, 0.32) * spark * 1.1;
-  } else {
+  } else if (uMode < 2.5) {
     // 泰坦圣殿/晶窟：深邃圣光穹顶射线与远景晶芒
     float rays = pow(max(0.0, sin(az * 6.0 + n1 * 2.2)), 6.0) * smoothstep(-0.06, 0.18, elev) * smoothstep(0.75, 0.12, elev);
     col += mix(uAccent, uAccent2, 0.5) * rays * 0.28;
+  } else {
+    // 12.1 烈毒之渊/地下洞窟：幽暗翠绿地底溶洞穹顶与漂浮毒孢微光
+    float glowBand = exp(-max(0.0, elev + 0.05) * 4.8) * (0.55 + 0.45 * n2);
+    col += uAccent * glowBand * 0.36;
+    vec2 sc = floor(skyUv * vec2(36.0, 24.0) + vec2(0.0, -uTime * 0.25));
+    vec2 sl = fract(skyUv * vec2(36.0, 24.0) + vec2(0.0, -uTime * 0.25)) - 0.5;
+    float sr = hash21(sc);
+    float spore = step(0.962, sr) * exp(-dot(sl, sl) * 42.0) * smoothstep(-0.04, 0.24, elev) * smoothstep(0.68, 0.12, elev);
+    col += mix(uAccent, vec3(0.78, 1.0, 0.62), 0.45) * spore * 0.95;
   }
 
   // 下半球深渊过渡（让场地边缘悬空感自然融入深渊）
@@ -240,24 +249,31 @@ export function createCosmicSkyDome(bossKey, cfg, timeUniform) {
   const accent = new THREE.Color(cfg.rimColor || 0xa678ff);
   const haze = new THREE.Color(cfg.haze || 0x2c2044);
   let mode = 0;
-  if (bossKey === 2904 || bossKey === 2910) mode = 1;
+  if (bossKey < 200) mode = 3;
+  else if (bossKey === 2904 || bossKey === 2910) mode = 1;
   else if (bossKey === 2902 || bossKey === 2905 || bossKey === 2907) mode = 2;
 
   const zenith = mode === 0
     ? new THREE.Color(0x04020d)
     : mode === 1
       ? new THREE.Color(0x100605)
-      : new THREE.Color(0x050e1c);
+      : mode === 2
+        ? new THREE.Color(0x050e1c)
+        : new THREE.Color(0x05110e);
   const horizon = mode === 0
     ? haze.clone().multiplyScalar(0.36).lerp(new THREE.Color(0x180a30), 0.55)
     : mode === 1
       ? new THREE.Color(0x3c160b)
-      : haze.clone().multiplyScalar(0.45);
+      : mode === 2
+        ? haze.clone().multiplyScalar(0.45)
+        : haze.clone().multiplyScalar(0.42).lerp(new THREE.Color(0x102820), 0.5);
   const accent2 = mode === 0
     ? new THREE.Color(0x3a6ce8)
     : mode === 1
       ? new THREE.Color(0xff9a38)
-      : new THREE.Color(0xdcb466);
+      : mode === 2
+        ? new THREE.Color(0xdcb466)
+        : new THREE.Color(0x6bf0a8);
 
   const geo = new THREE.SphereGeometry(420, 32, 20);
   const mat = new THREE.ShaderMaterial({
@@ -467,4 +483,370 @@ export function createAdaptiveQuality({ initialTier = 2, locked = false } = {}) 
       return false;
     },
   };
+}
+
+const VISTA_RING_FRAG = `
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uOpacity;
+varying vec2 vUv;
+void main() {
+  float a = vUv.x * 6.2831853 * 16.0;
+  float dashes = smoothstep(0.15, 0.55, sin(a + uTime * 0.65) * 0.5 + 0.5);
+  float ticks = smoothstep(0.72, 0.95, sin(a * 3.0 - uTime * 0.35) * 0.5 + 0.5);
+  float edge = 1.0 - abs(vUv.y - 0.5) * 2.0;
+  float band = smoothstep(0.0, 0.32, edge);
+  float core = smoothstep(0.55, 0.95, edge);
+  vec3 col = uColor * (0.75 + 0.85 * core + 0.65 * ticks);
+  float alpha = band * (0.28 + 0.52 * dashes + 0.30 * ticks) * uOpacity;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+/**
+ * 远景 3D 建筑群与星环（位于战斗场地外围 1.7×–3.0× 半径处）：
+ * 为「魔兽过肩」低视角提供泰坦巨构、悬浮石桥、符文星环与尖塔剪影，不干扰战区内任何机制。
+ */
+export function createArenaVista(bossKey, cfg, arenaRadius = 52, timeUniform) {
+  const root = new THREE.Group();
+  root.name = 'ptr-arena-vista';
+  const rBase = Math.max(46, arenaRadius);
+  const accent = new THREE.Color(cfg.rimColor || 0xa678ff);
+  const isForge = bossKey === 2904 || bossKey === 2910;
+  const isCosmic = bossKey === 2909 || bossKey === 2903 || bossKey === 2906 || bossKey === 2908;
+
+  const metalMat = new THREE.MeshStandardMaterial({
+    color: isForge ? 0x5c3c2e : isCosmic ? 0x9c7b48 : 0x7e8a9c,
+    roughness: 0.36,
+    metalness: 0.72,
+    envMapIntensity: 1.25,
+  });
+  const darkStoneMat = new THREE.MeshStandardMaterial({
+    color: isForge ? 0x261714 : isCosmic ? 0x231a34 : 0x1a2738,
+    roughness: 0.68,
+    metalness: 0.28,
+    envMapIntensity: 0.85,
+  });
+  const runeGlowMat = new THREE.MeshBasicMaterial({
+    color: accent.clone().lerp(new THREE.Color(0xffe09c), isCosmic ? 0.35 : 0.25).multiplyScalar(1.45),
+    transparent: true,
+    opacity: 0.88,
+    toneMapped: false,
+  });
+
+  const disposables = [metalMat, darkStoneMat, runeGlowMat];
+
+  // 1) 远景低矮泰坦浮空拱环与阶梯方尖柱（沉在深渊外缘地平线附近，绝不突兀遮挡上半屏星空与 HUD）
+  const buildObelisk = (ang, dist, baseY, scale) => {
+    const g = new THREE.Group();
+    const baseGeo = new THREE.CylinderGeometry(4.2 * scale, 6.2 * scale, 10 * scale, 8);
+    const midGeo = new THREE.CylinderGeometry(2.6 * scale, 4.0 * scale, 14 * scale, 8);
+    const capGeo = new THREE.OctahedronGeometry(2.2 * scale, 0);
+    const ringGeo = new THREE.TorusGeometry(4.8 * scale, 0.28 * scale, 8, 24);
+    disposables.push(baseGeo, midGeo, capGeo, ringGeo);
+
+    const b = new THREE.Mesh(baseGeo, darkStoneMat);
+    const m = new THREE.Mesh(midGeo, metalMat);
+    m.position.y = 11 * scale;
+    const c = new THREE.Mesh(capGeo, runeGlowMat);
+    c.position.y = 21.5 * scale;
+    const halo = new THREE.Mesh(ringGeo, runeGlowMat);
+    halo.position.y = 17.5 * scale;
+    halo.rotation.x = Math.PI * 0.5;
+    g.add(b, m, c, halo);
+
+    g.position.set(Math.sin(ang) * dist, baseY, Math.cos(ang) * dist);
+    g.rotation.y = ang;
+    root.add(g);
+    return { g, crystal: c, halo, baseY: c.position.y };
+  };
+
+  const crystals = [];
+  const count = 6;
+  for (let i = 0; i < count; i++) {
+    const ang = (i / count) * Math.PI * 2 + 0.52;
+    // 2909 保留后方深空与艾泽拉斯行星弧线视野开阔
+    if (bossKey === 2909 && Math.cos(ang) < -0.55) continue;
+    const dist = rBase * (2.25 + (i % 2) * 0.45);
+    const ob = buildObelisk(ang, dist, -26 + (i % 2) * 4, 0.85 + (i % 2) * 0.22);
+    crystals.push({ mesh: ob.crystal, halo: ob.halo, baseY: ob.baseY, phase: i * 1.15 });
+  }
+
+  // 2) 环绕世界之核外缘的缓转双层符文星环（主要远景装饰，与宇宙/泰坦/熔炉天球浑然一体）
+  const ringMat1 = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: accent.clone().lerp(new THREE.Color(0xffd782), 0.45) },
+      uTime: timeUniform,
+      uOpacity: { value: isCosmic ? 0.65 : 0.45 },
+    },
+    vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: VISTA_RING_FRAG,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    fog: false,
+    toneMapped: false,
+  });
+  const ringGeo1 = new THREE.RingGeometry(rBase * 1.46, rBase * 1.54, 96, 1).rotateX(-Math.PI / 2);
+  const ringGeo2 = new THREE.RingGeometry(rBase * 1.88, rBase * 1.94, 96, 1).rotateX(-Math.PI / 2);
+  const ringGeo3 = new THREE.TorusGeometry(rBase * 2.18, 0.65, 8, 96);
+  disposables.push(ringMat1, ringGeo1, ringGeo2, ringGeo3);
+
+  const ring1 = new THREE.Mesh(ringGeo1, ringMat1);
+  ring1.position.y = -4.2;
+  ring1.rotation.z = 0.05;
+  const ring2 = new THREE.Mesh(ringGeo2, ringMat1);
+  ring2.position.y = 8.5;
+  ring2.rotation.x = 0.12;
+  ring2.rotation.z = -0.07;
+  const titanArch = new THREE.Mesh(ringGeo3, metalMat);
+  titanArch.position.y = -18;
+  titanArch.rotation.x = Math.PI * 0.46;
+  titanArch.rotation.z = 0.11;
+  root.add(ring1, ring2, titanArch);
+
+  return {
+    root,
+    update(elapsedSec) {
+      ring1.rotation.y = elapsedSec * 0.025;
+      ring2.rotation.y = -elapsedSec * 0.018;
+      titanArch.rotation.z = 0.11 + Math.sin(elapsedSec * 0.12) * 0.02;
+      for (const c of crystals) {
+        c.mesh.position.y = c.baseY + Math.sin(elapsedSec * 1.4 + c.phase) * 0.9;
+        c.mesh.rotation.y = elapsedSec * 0.8 + c.phase;
+        c.halo.rotation.z = -elapsedSec * 0.6 + c.phase;
+      }
+    },
+    dispose() {
+      for (const d of disposables) d.dispose();
+    },
+  };
+}
+
+/**
+ * 为首领 PBR 材质注入视图空间 Fresnel 边缘光，施法/重击时自动提亮并触发 HDR Bloom，
+ * 确保深色首领（如萨拉塔斯）在暗色场地与深空前始终轮廓锐利。
+ */
+export function applyBossRimShader(material, rimColorHex, intensityUniform) {
+  if (!material || material._hasBossRim) return;
+  material._hasBossRim = true;
+  const original = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  const rimCol = new THREE.Color(rimColorHex || 0xd378ff);
+  material.customProgramCacheKey = () => key + ':boss-rim-fresnel';
+  material.onBeforeCompile = (shader, renderer) => {
+    original?.call(material, shader, renderer);
+    shader.uniforms.uBossRimCol = { value: rimCol };
+    shader.uniforms.uBossRimPow = intensityUniform;
+    shader.fragmentShader =
+      'uniform vec3 uBossRimCol; uniform float uBossRimPow;\n' +
+      shader.fragmentShader.replace(
+        '#include <emissivemap_fragment>',
+        `#include <emissivemap_fragment>
+        vec3 rimN = normalize(vNormal);
+        vec3 rimV = normalize(vViewPosition);
+        float rimF = pow(1.0 - clamp(abs(dot(rimN, rimV)), 0.0, 1.0), 2.85);
+        totalEmissiveRadiance += uBossRimCol * rimF * uBossRimPow;`
+      );
+  };
+  material.needsUpdate = true;
+}
+
+const SLASH_FRAG = `
+uniform vec3 uColor;
+uniform float uProg;
+varying vec2 vUv;
+void main() {
+  // vUv.x 沿弧线扫过，vUv.y 为内外径宽度
+  float head = clamp(uProg * 1.45, 0.0, 1.25);
+  float tail = max(0.0, head - 0.68);
+  float arcMask = smoothstep(tail, tail + 0.25, vUv.x) * (1.0 - smoothstep(head - 0.08, head + 0.04, vUv.x));
+  float radial = smoothstep(0.0, 0.28, vUv.y) * smoothstep(1.0, 0.52, vUv.y);
+  float edgeBright = smoothstep(0.55, 0.92, vUv.y);
+  float fade = (1.0 - smoothstep(0.55, 1.0, uProg)) * smoothstep(0.0, 0.12, uProg);
+  vec3 col = mix(uColor, vec3(1.0, 0.98, 0.92), edgeBright * 0.65) * 1.55;
+  float alpha = arcMask * radial * fade * 0.92;
+  if (alpha < 0.01) discard;
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+/**
+ * 轻量对象池实战打击特效：近战挥砍刀光弧、远程/治疗法术弹道与受击火花、首领重击顺劈弧。
+ * 零逐帧内存分配，配合 HDR Bloom 让整场团战在静帧与动态下均充满魔兽战斗张力。
+ */
+export function createCombatActionVfx(glowTex) {
+  const root = new THREE.Group();
+  root.name = 'ptr-combat-action-vfx';
+
+  // 1) 挥砍刀光弧对象池（14 个）
+  const slashGeo = new THREE.RingGeometry(0.55, 1.0, 24, 1, -Math.PI * 0.42, Math.PI * 0.84).rotateX(-Math.PI / 2);
+  const slashPool = [];
+  for (let i = 0; i < 14; i++) {
+    const mat = new THREE.ShaderMaterial({
+      uniforms: { uColor: { value: new THREE.Color(0x66e0ff) }, uProg: { value: 1 } },
+      vertexShader: `varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+      fragmentShader: SLASH_FRAG,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(slashGeo, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 8;
+    root.add(mesh);
+    slashPool.push({ mesh, mat, active: false, age: 0, dur: 0.34, spinDir: 1, baseYaw: 0 });
+  }
+
+  // 2) 远程/治疗弹道与受击火花对象池（16 弹道 + 10 火花）
+  const boltGeo = new THREE.CylinderGeometry(0.06, 0.14, 1.55, 6, 1, true).rotateX(Math.PI / 2);
+  const boltPool = [];
+  for (let i = 0; i < 16; i++) {
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xa878ff,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const mesh = new THREE.Mesh(boltGeo, mat);
+    mesh.visible = false;
+    mesh.renderOrder = 9;
+    const head = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xffffff, transparent: true, opacity: 0.95,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    }));
+    head.scale.setScalar(1.35);
+    head.position.z = 0.65;
+    mesh.add(head);
+    root.add(mesh);
+    boltPool.push({
+      mesh, mat, headMat: head.material,
+      active: false, age: 0, dur: 0.45,
+      sx: 0, sy: 1.5, sz: 0, tx: 0, ty: 2.2, tz: 0, arcH: 1.2,
+    });
+  }
+
+  const sparkPool = [];
+  for (let i = 0; i < 10; i++) {
+    const mat = new THREE.SpriteMaterial({
+      map: glowTex, color: 0xffdf94, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.visible = false;
+    sp.renderOrder = 9;
+    root.add(sp);
+    sparkPool.push({ sp, mat, active: false, age: 0, dur: 0.28, baseScale: 2.4 });
+  }
+
+  function spawnSpark(x, y, z, colorHex, scale = 2.4) {
+    const item = sparkPool.find(s => !s.active) || sparkPool[0];
+    item.active = true;
+    item.age = 0;
+    item.dur = 0.26;
+    item.baseScale = scale;
+    item.mat.color.setHex(colorHex).multiplyScalar(1.4);
+    item.sp.position.set(x, y, z);
+    item.sp.scale.setScalar(scale * 0.4);
+    item.sp.visible = true;
+  }
+
+  function spawnSlash(x, y, z, yaw, radius, colorHex, dur = 0.32, tilt = 0.16) {
+    const item = slashPool.find(s => !s.active) || slashPool[0];
+    item.active = true;
+    item.age = 0;
+    item.dur = dur;
+    item.baseYaw = yaw;
+    item.spinDir = Math.random() > 0.5 ? 1 : -1;
+    item.mat.uniforms.uColor.value.setHex(colorHex);
+    item.mat.uniforms.uProg.value = 0;
+    item.mesh.position.set(x, y, z);
+    item.mesh.rotation.set(tilt * item.spinDir, yaw, 0.12 * item.spinDir);
+    item.mesh.scale.setScalar(radius);
+    item.mesh.visible = true;
+  }
+
+  function spawnBolt(sx, sy, sz, tx, ty, tz, colorHex, dur = 0.46) {
+    const item = boltPool.find(b => !b.active) || boltPool[0];
+    item.active = true;
+    item.age = 0;
+    item.dur = dur;
+    item.sx = sx; item.sy = sy; item.sz = sz;
+    item.tx = tx; item.ty = ty; item.tz = tz;
+    const dist = Math.hypot(tx - sx, tz - sz);
+    item.arcH = clamp(dist * 0.08, 0.6, 3.2);
+    item.mat.color.setHex(colorHex).multiplyScalar(1.35);
+    item.headMat.color.setHex(colorHex).lerp(new THREE.Color(0xffffff), 0.45).multiplyScalar(1.4);
+    item.mesh.position.set(sx, sy, sz);
+    item.mesh.visible = true;
+  }
+
+  function clear() {
+    for (const s of slashPool) { s.active = false; s.mesh.visible = false; }
+    for (const b of boltPool) { b.active = false; b.mesh.visible = false; }
+    for (const k of sparkPool) { k.active = false; k.sp.visible = false; }
+  }
+
+  function update(dt) {
+    for (const s of slashPool) {
+      if (!s.active) continue;
+      s.age += dt;
+      const p = s.age / s.dur;
+      if (p >= 1) {
+        s.active = false;
+        s.mesh.visible = false;
+        continue;
+      }
+      s.mat.uniforms.uProg.value = p;
+      s.mesh.rotation.y = s.baseYaw + (p - 0.5) * 0.55 * s.spinDir;
+    }
+    for (const b of boltPool) {
+      if (!b.active) continue;
+      b.age += dt;
+      const p = b.age / b.dur;
+      if (p >= 1) {
+        spawnSpark(b.tx, b.ty, b.tz, b.mat.color.getHex(), 2.2);
+        b.active = false;
+        b.mesh.visible = false;
+        continue;
+      }
+      const nx = b.sx + (b.tx - b.sx) * p;
+      const nz = b.sz + (b.tz - b.sz) * p;
+      const ny = b.sy + (b.ty - b.sy) * p + Math.sin(p * Math.PI) * b.arcH;
+      const p2 = Math.min(1, p + 0.05);
+      const lx = b.sx + (b.tx - b.sx) * p2;
+      const lz = b.sz + (b.tz - b.sz) * p2;
+      const ly = b.sy + (b.ty - b.sy) * p2 + Math.sin(p2 * Math.PI) * b.arcH;
+      b.mesh.position.set(nx, ny, nz);
+      b.mesh.lookAt(lx, ly, lz);
+    }
+    for (const k of sparkPool) {
+      if (!k.active) continue;
+      k.age += dt;
+      const p = k.age / k.dur;
+      if (p >= 1) {
+        k.active = false;
+        k.sp.visible = false;
+        continue;
+      }
+      k.sp.scale.setScalar(k.baseScale * (0.45 + p * 1.1));
+      k.mat.opacity = (1 - p) * 0.9;
+    }
+  }
+
+  function dispose() {
+    clear();
+    slashGeo.dispose();
+    boltGeo.dispose();
+    for (const s of slashPool) s.mat.dispose();
+    for (const b of boltPool) { b.mat.dispose(); b.headMat.dispose(); }
+    for (const k of sparkPool) k.mat.dispose();
+  }
+
+  return { root, spawnSlash, spawnBolt, spawnSpark, clear, update, dispose };
 }
