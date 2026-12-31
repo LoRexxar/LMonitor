@@ -292,6 +292,7 @@ export const BOSS_CONFIGS = {
   2909: {
     arena: 'arena_2909.glb',
     haze: 0x4e3769, stone: 0xc7b5de,
+    floorInlay: { tile: 1, stone: 8, scale: 22.0, tint: 0x9b86c4, lo: 0.05, hi: 0.22 },
     rimColor: 0xd378ff,
     pool: [0x140826, 0x6f2ca8],
     primaryFiles: ['boss_xalatath.glb'],
@@ -313,6 +314,7 @@ export const BOSS_CONFIGS = {
   2910: {
     arena: 'arena_2910.glb',
     haze: 0x725652, stone: 0xdcc8c2,
+    floorInlay: { tile: 6, stone: 1, scale: 16.0, tint: 0xa4948c, lo: 0.04, hi: 0.16 },
     rimColor: 0xff8b5a,
     pool: [0x2b1218, 0xd45238],
     primaryFiles: ['boss_noctinaxx.glb'],

@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 CATALOG = Path(__file__).resolve().parents[1] / "data" / "raid_replays.json"
 ASSETS_3D_CATALOG = Path(__file__).resolve().parents[1] / "data" / "raid_replay_3d_assets.json"
+FILMS_3D_CATALOG = CATALOG.with_name("raid_replay_films_3d.json")
 VARIANTS = ("lesson", "quiet", "full")
 
 
@@ -189,3 +190,30 @@ def assets_3d(config, manifest):
         if isinstance(key, str) and re.fullmatch(pattern, key):
             urls[name] = f"{base}/{key}"
     return urls
+
+
+def attach_films_3d(groups, config, manifest):
+    """校验并挂接预录实景 3D MP4（raid_replay_films_3d.json），与像素版 films 同步并存。"""
+    if not isinstance(manifest, dict) or not manifest:
+        return
+    try:
+        base = public_base(config)
+    except ValueError:
+        return
+    for group in groups:
+        for boss in group["bosses"]:
+            boss.pop("films3d", None)
+            identity = f"{group['raid']}/{group['difficulty']}/{boss['k']}"
+            entry = manifest.get(identity)
+            if not isinstance(entry, dict):
+                continue
+            urls = {}
+            for variant in VARIANTS:
+                if variant not in boss.get("films", {}):
+                    continue
+                key = entry.get(variant)
+                prefix = re.escape(f"raid-replays/{identity}/3d-{variant}-")
+                if isinstance(key, str) and re.fullmatch(prefix + r"[0-9a-f]{64}\.mp4", key):
+                    urls[variant] = f"{base}/{key}"
+            if urls:
+                boss["films3d"] = urls

@@ -17,7 +17,7 @@
     <link rel="stylesheet" href="{% static 'portal/raid3d/ptr/practice.css' %}?v=3">
     <link rel="stylesheet" href="{% static 'portal/raid3d/player.css' %}?v=live30">
     <link rel="stylesheet" href="{% static 'portal/raid3d/log-lesson.css' %}?v=tactics30">
-    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=ptr60"></script>
+    <script defer src="{% static 'portal/js/raid_replays.js' %}?v=ptr61"></script>
 </head>
 <body class="portal-bg raid-page">
 {% include 'portal/_header.html' %}
@@ -60,7 +60,7 @@
 <header class="top">
 <div class="head"><button id="back"><svg viewBox="0 0 24 24"><path d="m11 5-7 7 7 7M4 12h17"/></svg>首领列表</button><select id="bossName" aria-label="切换首领"></select><select id="difficulty" aria-label="切换难度"></select></div>
 <div class="view-options">
-<div id="renderMode" role="group" aria-label="画面版本" hidden><button id="liveView">实景 3D</button><button id="pixelView">像素版</button><button id="filmView">视频</button></div>
+<div id="renderMode" role="group" aria-label="画面版本" hidden><button id="liveView">实景 3D</button><button id="pixelView">像素版</button><button id="film3dView" hidden>3D 视频</button><button id="filmView">视频</button></div>
 <select id="quality" aria-label="画质" title="画质，持续卡顿时自动切换流畅" hidden>
     <option selected value="original">原画</option>
     <option value="light">流畅</option>
@@ -73,7 +73,7 @@
 <div class="replay-stage">
 <video playsinline preload="auto" aria-label="战斗复盘" controls></video>
 <audio id="raidAudio" preload="none" hidden></audio>
-<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live33" data-assets="{% static 'portal/raid3d/assets/' %}" hidden></div>
+<div id="raidScene" data-module="{% static 'portal/raid3d/player.js' %}?v=live34" data-assets="{% static 'portal/raid3d/assets/' %}" hidden></div>
 <div id="sceneStatus" role="status" hidden></div>
 <div class="replay-center">
 <button class="play" aria-label="开始播放"><svg><use href="#playicon"/></svg></button>

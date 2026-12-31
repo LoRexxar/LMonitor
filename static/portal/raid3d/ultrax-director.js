@@ -1,6 +1,6 @@
 import {eggClearance} from './egg-contact.js?v=live14';
 
-import {gold,mint,ink,red,limit,line,badge,clockAt,frame,waveArrows} from './lesson-hud.js?v=live28';
+import {gold,mint,ink,red,limit,line,badge,clockAt,frame,waveArrows} from './lesson-hud.js?v=live29';
 
 // 只适用于这次击杀的阶段剪辑。关键帧用战斗秒数，拖动、倍速和离线导出都按同一时刻取景。
 // [时间, 注视点 x、z, 镜头高度、后移量, 垂直视角]。切掉重复轮的位置直接切镜，双翼由原生双机位接管。

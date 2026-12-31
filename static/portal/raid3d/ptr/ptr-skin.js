@@ -1,7 +1,7 @@
 import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
-import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live29';
+import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live30';
 import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -61,10 +61,45 @@ function sceneLighting(scene, root, cfg) {
   };
 }
 
+// WMO 地板若含透明背景压黑或黑斑边角，用同场地无缝石材按亮度平滑补底，保留原始金环与建筑镶嵌。
+function inlayDarkMask(material, stoneTex, inlay) {
+  stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
+  const original = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  const tint = new THREE.Color(inlay.tint || 0xffffff);
+  material.customProgramCacheKey = () => key + ':ptr-inlay';
+  material.onBeforeCompile = (shader, renderer) => {
+    original.call(material, shader, renderer);
+    shader.uniforms.inlayStone = { value: stoneTex };
+    shader.uniforms.inlayTint = { value: tint };
+    shader.uniforms.inlayScale = { value: inlay.scale || 20.0 };
+    shader.uniforms.inlayRange = { value: new THREE.Vector2(inlay.lo ?? 0.05, inlay.hi ?? 0.20) };
+    shader.vertexShader = 'varying vec3 inlayPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\ninlayPos = (modelMatrix * vec4(position, 1.0)).xyz;'
+    );
+    shader.fragmentShader =
+      'varying vec3 inlayPos; uniform sampler2D inlayStone; uniform vec3 inlayTint; uniform float inlayScale; uniform vec2 inlayRange;\n' +
+      shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        #ifdef USE_MAP
+          vec3 origSample = texture2D(map, vMapUv).rgb;
+          vec3 blurSample = texture2D(map, vMapUv, 2.2).rgb;
+          float origLuma = dot(origSample, vec3(.299, .587, .114));
+          float blurLuma = dot(blurSample, vec3(.299, .587, .114));
+          float keepMask = smoothstep(inlayRange.x, inlayRange.y, min(origLuma, blurLuma * 1.12));
+          vec3 stoneRgb = texture2D(inlayStone, inlayPos.xz / inlayScale).rgb * inlayTint * diffuse;
+          diffuseColor.rgb = mix(stoneRgb, diffuseColor.rgb, keepMask);
+        #endif`
+      );
+  };
+}
+
 function refineSurface(material, cutDepth, reliefEnabled) {
   const original = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
-  material.customProgramCacheKey = () => key + ':ptr-surface';
+  material.customProgramCacheKey = () => key + ':ptr-surface2';
   material.onBeforeCompile = (shader, renderer) => {
     original.call(material, shader, renderer);
     shader.uniforms.cutDepth = cutDepth;
@@ -84,16 +119,8 @@ function refineSurface(material, cutDepth, reliefEnabled) {
           vec3 base = diffuseColor.rgb;
           vec3 texel = texture2D(map, vMapUv).rgb;
           vec3 blur = texture2D(map, vMapUv, 1.22).rgb;
-          vec3 edge = clamp((texel - blur) * 0.54, vec3(-0.055), vec3(0.055));
-          base += clamp(edge * diffuse, -base * .28, base * .40) * (.36 + .64 * nearWeight);
-          if (reliefEnabled) {
-            vec2 stonePos = surfacePos.xz + vec2(surfacePos.y, -surfacePos.y);
-            vec2 grainUv = mat2(.81, .59, -.59, .81) * stonePos / 6.4;
-            vec3 grain = texture2D(map, grainUv).rgb;
-            vec3 soft = texture2D(map, grainUv, 2.5).rgb;
-            float detail = dot((grain - soft) / (.15 + soft), vec3(.24, .61, .15));
-            base *= 1. + clamp(detail, -.32, .32) * nearWeight * .62;
-          }
+          vec3 edge = clamp((texel - blur) * 0.42, vec3(-0.045), vec3(0.045));
+          base += clamp(edge * diffuse, -base * .20, base * .28) * (.32 + .58 * nearWeight);
           diffuseColor.rgb = base;
         #endif`).replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
         #ifdef USE_MAP
@@ -104,8 +131,8 @@ function refineSurface(material, cutDepth, reliefEnabled) {
             float det = dot(dx, u);
             vec3 slope = (u * dFdx(relief) + v * dFdy(relief)) * sign(det) / max(abs(det), .00001);
             float pavingWeight = smoothstep(.70, .96, abs((vec4(normal, 0.) * viewMatrix).y)) * nearWeight;
-            normal = normalize(normal - slope * ((nearWeight * .22 + pavingWeight * .18) / (1. + length(slope))));
-            roughnessFactor = mix(roughnessFactor, .91 - .28 * smoothstep(.035, .42, relief), pavingWeight);
+            normal = normalize(normal - slope * ((nearWeight * .18 + pavingWeight * .14) / (1. + length(slope))));
+            roughnessFactor = mix(roughnessFactor, .91 - .24 * smoothstep(.035, .42, relief), pavingWeight);
           }
         #endif`);
   };
@@ -2939,19 +2966,30 @@ export async function attachPtrReal3dSkin({
   const reliefEnabled = { value: true };
   const neutral = new THREE.Color(0xe8e5df);
   const surfaces = new Set();
+  const inlay = cfg.floorInlay;
+  const inlayTiles = [];
+  let inlayStoneTex = null;
   arenaRoot.traverse(o => {
     if (!o.isMesh) return;
     o.receiveShadow = true;
     o.castShadow = false;
     if (o.material) {
+      const texIndex = arenaGltf?.parser?.associations?.get(o.material.map)?.textures;
       o.material = o.material.clone();
       o.material.color.set(cfg.stone || 0xdce4ee).lerp(neutral, 0.46);
       o.material.roughness = 0.88;
       o.material.metalness = 0.08;
       tuneMat(o.material);
+      if (inlay && texIndex !== undefined) {
+        if (texIndex === inlay.stone && o.material.map) inlayStoneTex = o.material.map;
+        if (texIndex === inlay.tile) inlayTiles.push(o.material);
+      }
       surfaces.add(o.material);
     }
   });
+  if (inlay && inlayStoneTex) {
+    for (const mat of inlayTiles) inlayDarkMask(mat, inlayStoneTex, inlay);
+  }
   for (const material of surfaces) refineSurface(material, cutDepth, reliefEnabled);
   skinRoot.add(arenaRoot);
 

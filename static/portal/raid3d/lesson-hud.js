@@ -1,3 +1,5 @@
+import { fillFitText, wrapText } from './hud-text.js?v=1';
+
 export const gold='#ffda7d', mint='#86f8e0', ink='#071622', red='#ff9186';
 export const limit=(x,a,b)=>Math.min(b,Math.max(a,x));
 
@@ -6,7 +8,7 @@ export function text(c,s,x,y,color,size,align='center',max=1150) {
   c.textAlign=align;
   c.textBaseline='middle';
   c.font='600 '+size+'px "Microsoft YaHei", sans-serif';
-  c.fillText(s,x,y,max);
+  fillFitText(c,s,x,y,max);
 }
 export function line(c,points,color,w) {
   c.beginPath();
@@ -64,7 +66,18 @@ export function frame(c,engine,v,row,cue,caption,showCast) {
     line(c,[[493,633],[787,633]],ink,5);
     line(c,[[493,633],[493+294*limit(cast.pct,0,1),633]],cast.color,4);
   }
-  text(c,caption,640,671,'#fff',29);
+  c.font='600 28px "Microsoft YaHei", sans-serif';
+  if (c.measureText(caption).width <= 1180) {
+    text(c,caption,640,671,'#fff',28,'center',1180);
+  } else {
+    c.font='600 23px "Microsoft YaHei", sans-serif';
+    const lines=wrapText(c,caption,1180,2);
+    c.fillStyle='#fff';
+    c.textAlign='center';
+    c.textBaseline='middle';
+    if (lines.length===1) c.fillText(lines[0],640,671);
+    else { c.fillText(lines[0],640,656); c.fillText(lines[1],640,686); }
+  }
 }
 
 export function waveArrows(c,t,poses,origin,waves,project) {

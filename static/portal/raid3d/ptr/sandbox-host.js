@@ -3,8 +3,9 @@
 // 后 32% 无缝退让露出底层真实日志 3D 战斗印证；Mode 1（完整录像）与机制练习完全交还原生引擎。
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=16';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=17';
 import { buildBossDemoData, computeBossDemoCamera, hasBossDemo } from './demo-registry.js?v=5';
+import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
   activeNoteAt,
   activeSubtitle,
@@ -195,21 +196,12 @@ export function mountSandboxHost(container, {
     ctx.fillStyle = fill;
     ctx.textAlign = align;
     ctx.textBaseline = 'middle';
-    if (maxW) ctx.fillText(text, x, y, maxW);
-    else ctx.fillText(text, x, y);
+    fillFitText(ctx, text, x, y, maxW);
   }
 
-  function wrapLines(text, maxW, font) {
+  function wrapLines(text, maxW, font, maxLines = 4) {
     ctx.font = font;
-    const out = [];
-    let cur = '';
-    for (const ch of String(text || '')) {
-      if (ch === '\n') { out.push(cur); cur = ''; continue; }
-      if (ctx.measureText(cur + ch).width > maxW && cur) { out.push(cur); cur = ch; }
-      else cur += ch;
-    }
-    if (cur) out.push(cur);
-    return out;
+    return wrapText(ctx, text, maxW, maxLines);
   }
 
   function projectWorld(wx, wy, wz) {
@@ -243,7 +235,7 @@ export function mountSandboxHost(container, {
     const bodyFont = '500 12.5px "Microsoft YaHei", sans-serif';
     const blocks = card.steps.map(step => ({
       ...step,
-      lines: wrapLines(step.text, cw - pad * 2 - 14, bodyFont).slice(0, 3),
+      lines: wrapLines(step.text, cw - pad * 2 - 14, bodyFont, 4),
     }));
     const headerH = card.phase ? 44 : 28;
     const ch = headerH + 10 + blocks.reduce((acc, b) => acc + 22 + b.lines.length * 16.5 + 8, 0) + 4;
@@ -292,7 +284,7 @@ export function mountSandboxHost(container, {
       ctx.textBaseline = 'top';
       let ty = y + 21;
       for (const ln of b.lines) {
-        ctx.fillText(ln, cx + pad + 10, ty, cw - pad * 2 - 16);
+        ctx.fillText(ln, cx + pad + 10, ty);
         ty += 16.5;
       }
       y += boxH + 6;
@@ -430,26 +422,47 @@ export function mountSandboxHost(container, {
     drawRaidFrame(raidState);
     drawMechanicCard(activeRow, frac);
 
-    // 4. 关键节点提示条（若非冗余）
+    // 4. 关键节点提示条（自动换行自适应高度，严禁压扁字形）
     const note = activeNoteAt(demoData, tMs);
     if (note && !isRedundantHudNote(note, activeRow)) {
       const nw = 430;
       const nx = clamp(640 - nw * 0.5, 306, WIDTH - 344 - nw);
       const ny = 68;
       ctx.save();
+      ctx.font = '600 13.5px "Microsoft YaHei", sans-serif';
+      const titleLines = wrapText(ctx, note.title, nw - 24, 2);
+      ctx.font = '500 11.5px "Microsoft YaHei", sans-serif';
+      const bodyLines = note.body ? wrapText(ctx, note.body, nw - 24, 2) : [];
+      const nh = 12 + titleLines.length * 18 + (bodyLines.length ? 4 + bodyLines.length * 16 : 0);
       ctx.fillStyle = '#091524eb';
       ctx.beginPath();
-      ctx.roundRect(nx, ny, nw, 42, 8);
+      ctx.roundRect(nx, ny, nw, nh, 8);
       ctx.fill();
       ctx.strokeStyle = note.accent || '#38bdf8';
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      label(note.title, nx + nw * 0.5, ny + 14, 13.5, '#fff5dc', 'center', nw - 20);
-      if (note.body) label(note.body, nx + nw * 0.5, ny + 31, 11.5, '#b6d5ec', 'center', nw - 20);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '600 13.5px "Microsoft YaHei", sans-serif';
+      ctx.fillStyle = '#fff5dc';
+      let ty = ny + 15;
+      for (const ln of titleLines) {
+        ctx.fillText(ln, nx + nw * 0.5, ty);
+        ty += 18;
+      }
+      if (bodyLines.length) {
+        ty += 2;
+        ctx.font = '500 11.5px "Microsoft YaHei", sans-serif';
+        ctx.fillStyle = '#b6d5ec';
+        for (const ln of bodyLines) {
+          ctx.fillText(ln, nx + nw * 0.5, ty);
+          ty += 16;
+        }
+      }
       ctx.restore();
     }
 
-    // 5. 首领施法条 + 底部解说字幕（与 12.2 viewer.js 同款分句胶囊）
+    // 5. 首领施法条 + 底部解说字幕（超宽自动双行排版，严禁横向压扁字形）
     const cast = bossAction?.overheadCast;
     if (cast) {
       bar(450, 588, 380, 50, '#09131deb');
@@ -462,30 +475,56 @@ export function mountSandboxHost(container, {
 
     const sub = activeSubtitle(activeRow, frac);
     if (sub?.text) {
-      const tag = sub.stepTag ? `${activeRow.skill} · ${sub.stepTag}` : `${activeRow.skill || ''}`;
+      const rawTag = sub.stepTag ? `${activeRow.skill} · ${sub.stepTag}` : `${activeRow.skill || ''}`;
       ctx.save();
-      ctx.font = '600 15px "Microsoft YaHei", sans-serif';
+      ctx.font = '600 14px "Microsoft YaHei", sans-serif';
+      const tag = rawTag ? fitText(ctx, rawTag, 230) : '';
       const tagW = tag ? ctx.measureText(tag).width + 20 : 0;
-      ctx.font = '600 20px "Microsoft YaHei", sans-serif';
-      const textW = ctx.measureText(sub.text).width;
-      const totalW = Math.min(WIDTH - 52, tagW + textW + 44);
+      const maxBoxW = WIDTH - 48;
+      const maxTextW = maxBoxW - tagW - 36;
+      ctx.font = '600 19.5px "Microsoft YaHei", sans-serif';
+      const singleW = ctx.measureText(sub.text).width;
+      let subLines = [sub.text];
+      let subFontSize = 19.5;
+      let boxH = 48;
+      let boxY = 652;
+      if (singleW > maxTextW) {
+        subFontSize = 17;
+        ctx.font = `600 ${subFontSize}px "Microsoft YaHei", sans-serif`;
+        subLines = wrapText(ctx, sub.text, maxTextW, 2);
+        boxH = subLines.length > 1 ? 58 : 48;
+        boxY = 702 - boxH;
+      }
+      const widestLine = Math.max(...subLines.map(ln => ctx.measureText(ln).width));
+      const totalW = Math.min(maxBoxW, tagW + widestLine + 38);
       const boxX = (WIDTH - totalW) * 0.5;
-      const boxY = 652;
       ctx.fillStyle = '#07111ef0';
       ctx.beginPath();
-      ctx.roundRect(boxX, boxY, totalW, 48, 8);
+      ctx.roundRect(boxX, boxY, totalW, boxH, 8);
       ctx.fill();
       if (tag) {
         ctx.fillStyle = '#241a10';
         ctx.beginPath();
-        ctx.roundRect(boxX + 10, boxY + 10, tagW, 28, 5);
+        ctx.roundRect(boxX + 10, boxY + (boxH - 28) * 0.5, tagW, 28, 5);
         ctx.fill();
         ctx.strokeStyle = '#e7b55a';
         ctx.lineWidth = 1;
         ctx.stroke();
-        label(tag, boxX + 10 + tagW * 0.5, boxY + 24, 14, '#ffd98e', 'center');
+        label(tag, boxX + 10 + tagW * 0.5, boxY + boxH * 0.5, 14, '#ffd98e', 'center');
       }
-      label(sub.text, boxX + (tag ? 22 + tagW : 20), boxY + 24, 20, '#ffffff', 'left', totalW - tagW - 34);
+      ctx.font = `600 ${subFontSize}px "Microsoft YaHei", sans-serif`;
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      const textX = boxX + (tag ? 22 + tagW : 20);
+      if (subLines.length === 1) {
+        ctx.fillText(subLines[0], textX, boxY + boxH * 0.5);
+      } else {
+        const lh = 22;
+        const startY = boxY + (boxH - lh) * 0.5;
+        ctx.fillText(subLines[0], textX, startY);
+        ctx.fillText(subLines[1], textX, startY + lh);
+      }
       ctx.restore();
     }
   }

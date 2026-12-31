@@ -1,5 +1,5 @@
 import {lessons} from './lesson-plans.js?v=live28';
-import {gold,mint,ink,red,limit,line,badge,clockAt,frame,waveArrows} from './lesson-hud.js?v=live28';
+import {gold,mint,ink,red,limit,line,badge,clockAt,frame,waveArrows} from './lesson-hud.js?v=live29';
 import {green} from './mechanics.js?v=live14';
 import {eggClearance} from './egg-contact.js?v=live14';
 

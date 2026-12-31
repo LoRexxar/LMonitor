@@ -7,9 +7,11 @@ const src=name=>read('static/portal/raid3d/'+name+'.js');
 const url=s=>'data:text/javascript;base64,'+Buffer.from(s).toString('base64');
 const plans=url(await src('lesson-plans'));
 const {lessons}=await import(plans);
+const hudText=url(await src('hud-text'));
+const hud=url((await src('lesson-hud')).replace(/\.\/hud-text\.js[^'"]*/,hudText));
 const {bindLesson,comparison}=await import(url((await src('encounter-director'))
   .replace('./lesson-plans.js?v=live28',plans)
-  .replace('./lesson-hud.js?v=live28',url(await src('lesson-hud')))
+  .replace(/\.\/lesson-hud\.js[^'"]*/,hud)
   .replace('./mechanics.js?v=live14',url(await src('mechanics')))
   .replace('./egg-contact.js?v=live14',url(await src('egg-contact')))));
 const courses=JSON.parse(await read('botend/data/raid_replay_cycles.json'));

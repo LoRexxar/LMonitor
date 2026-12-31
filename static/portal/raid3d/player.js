@@ -5,6 +5,7 @@ import {buildAssignments, buildPhaseRoutes, createPractice, linkedTasks} from '.
 import {createLandings} from './mechanics.js?v=live14';
 import {createAvoidance} from './avoidance.js?v=live14';
 import {createHazards} from './hazards.js?v=live14';
+import {wrapText} from './hud-text.js?v=1';
 // 实时回放使用与视频相同的章节帧表。音轨是唯一播放时钟，镜头和走位按显示时间更新。
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const width = 1280, height = 720;
@@ -325,7 +326,7 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
     if (skin) return skin;
     if (skinLoading) return skinLoading;
     skinLoading = (async () => {
-      skinMod ??= await import('./wow3d-skin.js?v=live29');
+      skinMod ??= await import('./wow3d-skin.js?v=live30');
       if (!skinMod.supportsReal3d(boss.k)) throw new Error('该首领暂未配置实景模型');
       const scanned = skinMod.scanVoxelScene(engine, baseSceneChildren);
       const attached = await skinMod.attachReal3dSkin(engine, scanned, {
@@ -507,12 +508,27 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
         ctx.font = '600 25px "Microsoft YaHei", sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        const size = Math.min(width - 48, ctx.measureText(caption).width + 30);
+        const maxW = width - 72;
+        let lines = [caption];
+        let fontSize = 25;
+        if (ctx.measureText(caption).width > maxW) {
+          fontSize = 21;
+          ctx.font = `600 ${fontSize}px "Microsoft YaHei", sans-serif`;
+          lines = wrapText(ctx, caption, maxW, 2);
+        }
+        const widest = Math.max(...lines.map(ln => ctx.measureText(ln).width));
+        const size = Math.min(width - 48, widest + 34);
+        const boxH = lines.length > 1 ? 60 : 44;
         ctx.fillStyle = '#07111eef';
         const captionY = G.selected >= 0 && !G.panels ? 642 : 586;
-        ctx.fillRect((width - size) / 2, captionY - 22, size, 44);
+        ctx.fillRect((width - size) / 2, captionY - boxH / 2, size, boxH);
         ctx.fillStyle = '#fff';
-        ctx.fillText(caption, width / 2, captionY, size - 20);
+        if (lines.length === 1) {
+          ctx.fillText(lines[0], width / 2, captionY);
+        } else {
+          ctx.fillText(lines[0], width / 2, captionY - 13);
+          ctx.fillText(lines[1], width / 2, captionY + 13);
+        }
         ctx.restore();
       } else {
         // 用逐帧时间确定讲解段落，避免播放器的章节事件晚一帧。
@@ -1226,8 +1242,8 @@ export function mount(host, {boss, difficulty, trackResponse, media, initialTime
       import('./' + difficulty + '-' + boss.k + ([50,78].includes(boss.k) ? '.js?v=live24' : '.js?v=live10')),
       loadTracks(trackResponse),
       boss.k === 78 ? import('./ultrax.js?v=live28') : null,
-      !boss.cycles ? null : ultrax ? import('./ultrax-director.js?v=live28') : import('./encounter-director.js?v=live28'),
-      exporting ? null : import('./ptr/sandbox-host.js?v=3').catch(err => {
+      !boss.cycles ? null : ultrax ? import('./ultrax-director.js?v=live29') : import('./encounter-director.js?v=live29'),
+      exporting ? null : import('./ptr/sandbox-host.js?v=4').catch(err => {
         console.warn('[raid3d] sandbox-host load failed:', err);
         return null;
       }),

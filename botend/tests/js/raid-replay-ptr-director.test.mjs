@@ -937,9 +937,44 @@ test('正式服与 PTR 全部核心 3D ES 模块均可通过严格语法解析�
     '../../../static/portal/raid3d/ptr/demo-registry.js',
     '../../../static/portal/raid3d/ptr/demo-helpers.js',
     '../../../static/portal/raid3d/ptr/director.js',
+    '../../../static/portal/raid3d/hud-text.js',
+    '../../../static/portal/raid3d/lesson-hud.js',
+    '../../../static/portal/raid3d/export.js',
   ];
   for (const rel of modules) {
     const src = readFileSync(new URL(rel, import.meta.url), 'utf8');
     execFileSync(process.execPath, ['--input-type=module', '--check'], { input: src, stdio: 'pipe' });
   }
+});
+
+test('hud-text 严禁调用 4 参数 fillText 压扁字形，长文本严格按宽换行或省略截断', async () => {
+  const src = readFileSync(new URL('../../../static/portal/raid3d/hud-text.js', import.meta.url), 'utf8');
+  const { fitText, wrapText, fillFitText } = await import(
+    'data:text/javascript;base64,' + Buffer.from(src).toString('base64')
+  );
+  const calls = [];
+  const fakeCtx = {
+    measureText(s) {
+      let w = 0;
+      for (const ch of String(s)) w += /[\u4e00-\u9fff「」：！，。]/.test(ch) ? 14 : 8;
+      return { width: w };
+    },
+    fillText(...args) {
+      calls.push(args);
+    },
+  };
+  const longNote = '史诗全员必点名：蓝金「封锁(6码击退)」+ 其余全员「暗影之握」！';
+  const wrapped = wrapText(fakeCtx, longNote, 260, 3);
+  assert.ok(wrapped.length >= 2 && wrapped.length <= 3, `应自动换行: ${JSON.stringify(wrapped)}`);
+  for (const ln of wrapped) {
+    assert.ok(fakeCtx.measureText(ln).width <= 260, `行宽超限: ${ln} (${fakeCtx.measureText(ln).width})`);
+    assert.ok(!/^[，。、；：！？）》】」]/.test(ln), `禁止行首孤立标点: ${ln}`);
+  }
+  const fitted = fitText(fakeCtx, longNote, 180);
+  assert.ok(fitted.endsWith('…'));
+  assert.ok(fakeCtx.measureText(fitted).width <= 180);
+  fillFitText(fakeCtx, longNote, 10, 20, 180);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 3, 'fillText 禁止传入第 4 个 maxWidth 参数压扁字形');
+  assert.equal(calls[0][0], fitted);
 });

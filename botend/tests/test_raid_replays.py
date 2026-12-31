@@ -763,6 +763,45 @@ class ReplayMediaTests(SimpleTestCase):
         self.assertEqual(response["Content-Type"], "audio/mp4")
         self.assertEqual(self.fetch.call_args.kwargs["headers"]["Range"], "bytes=96-99")
 
+    def test_films_3d_catalog_download_and_media_relay(self):
+        from botend.services.raid_replay_catalog import attach_films_3d
+        d3 = "9" * 64
+        manifest = {
+            "first/mythic/78": {
+                "full": f"raid-replays/first/mythic/78/3d-full-{d3}.mp4",
+                "lesson": f"raid-replays/first/mythic/78/3d-lesson-{d3}.mp4",  # full-only boss ignores absent lesson
+            },
+            "first/heroic/78": {
+                "full": f"raid-replays/first/mythic/78/3d-full-{d3}.mp4",  # mismatched path rejected
+            },
+        }
+        items = [{"raid": "first", "name": "首本", "difficulty": "mythic", "level": "史诗", "bosses": [
+            {"k": 78, "label": "七八", "films": {"full": f"{CONFIG['base_url']}raid-replays/first/mythic/78/full-{DIGEST}.mp4"}}
+        ]}]
+        attach_films_3d(items, CONFIG, manifest)
+        self.assertEqual(items[0]["bosses"][0]["films3d"], {
+            "full": f"{CONFIG['base_url']}raid-replays/first/mythic/78/3d-full-{d3}.mp4",
+        })
+        with patch.object(raid_replays, "FILMS_3D_CATALOG") as f3d:
+            f3d.read_bytes.return_value = json.dumps(manifest).encode()
+            self.fetch.return_value = Mock(status=200, headers={"Content-Length": "12345"})
+            response = self.call(d3, method="head")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.fetch.call_args.args, ("HEAD", self.base + f"3d-full-{d3}.mp4"))
+            named_items = [dict(self.items[0], name="首本", level="史诗", bosses=[
+                dict(self.items[0]["bosses"][0], label="七八")
+            ])]
+            with (patch.object(raid_replays, "CATALOG") as cat_mock,
+                  patch.object(raid_replays, "video_download_url", return_value="https://signed.example/3d.mp4") as sign):
+                cat_mock.read_bytes.return_value = json.dumps(named_items).encode()
+                dl_url = reverse("raid_replay_download", args=["first", "mythic", 78, "full"]) + "?edition=real3d"
+                req = RequestFactory().get(dl_url)
+                req.user = SimpleNamespace(is_authenticated=True)
+                res = raid_replays.download(req, "first", "mythic", 78, "full")
+                self.assertEqual(res.status_code, 302)
+                self.assertEqual(res["Location"], "https://signed.example/3d.mp4")
+                self.assertIn("实景3D.mp4", sign.call_args.args[1])
+
 
 class PublishTests(SimpleTestCase):
     def setUp(self):

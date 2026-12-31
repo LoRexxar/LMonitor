@@ -130,7 +130,7 @@ export function mount(host, options) {
     for (const name of ['seeked','pause','playing','loadedmetadata','timeupdate'])
       media.addEventListener(name,redraw,{signal});
     try {
-      const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=3');
+      const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=4');
       if (!signal.aborted) {
         sandbox = mountSandboxHost(host, {
           boss,

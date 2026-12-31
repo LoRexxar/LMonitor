@@ -398,7 +398,10 @@
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
   let sceneStyle = 'real3d';
+  let filmEdition = 'real3d';
   let preferVideo = false;
+  const activeVariant = () => mode ? 'full' : !narration && boss?.films?.quiet ? 'quiet' : 'lesson';
+  const hasReal3dFilm = (variant = activeVariant()) => Boolean(boss?.films3d?.[variant]);
   const hasLiveScene = (b = boss, g = current) => !!(b?.live || g?.ptr);
   const isPtrScene = (b = boss, g = current) => !!(g?.ptr && !b?.live);
   const failedVoices = new Set();
@@ -475,7 +478,17 @@
     return true;
   }
   function syncRenderButtons(live = !!scene) {
-    setBtn('#filmView', !live);
+    const can3dFilm = Boolean(boss?.films3d && Object.keys(boss.films3d).length);
+    const film3dBtn = $('#film3dView');
+    const filmBtn = $('#filmView');
+    const using3dFilm = !live && filmEdition === 'real3d' && hasReal3dFilm();
+    if (film3dBtn) {
+      film3dBtn.hidden = !can3dFilm;
+      film3dBtn.disabled = !hasReal3dFilm();
+      setBtn('#film3dView', using3dFilm);
+    }
+    if (filmBtn) filmBtn.textContent = can3dFilm ? '像素视频' : '视频';
+    setBtn('#filmView', !live && !using3dFilm);
     setBtn('#liveView', live && sceneStyle === 'real3d');
     if ($('#pixelView')) setBtn('#pixelView', live && sceneStyle === 'pixel');
   }
@@ -811,13 +824,13 @@
       difficulty + '-' + key + '.js?v=' + ([50, 78].includes(key) ? 'live24' : 'live10')];
     if (key === 78) modules.push('ultrax.js?v=live28');
     if (boss.cycles) {
-      modules.push('lesson-hud.js?v=live28');
-      if (key === 78 && difficulty === 'mythic') modules.push('ultrax-director.js?v=live28');
-      else modules.push('encounter-director.js?v=live28', 'lesson-plans.js?v=live28');
+      modules.push('lesson-hud.js?v=live29');
+      if (key === 78 && difficulty === 'mythic') modules.push('ultrax-director.js?v=live29');
+      else modules.push('encounter-director.js?v=live29', 'lesson-plans.js?v=live28');
     }
     if (style === 'real3d') {
-      modules.push('wow3d-skin.js?v=live29', 'GLTFLoader.js', 'SkeletonUtils.js');
-      import(sceneModule('models.js?v=live29')).then(({warmModels}) =>
+      modules.push('wow3d-skin.js?v=live30', 'GLTFLoader.js', 'SkeletonUtils.js');
+      import(sceneModule('models.js?v=live30')).then(({warmModels}) =>
         warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
     }
     for (const name of modules) {
@@ -839,7 +852,7 @@
       if (owner !== scene || signal.aborted || document.hidden || sceneStyle !== 'real3d' ||
           network?.saveData || /^(slow-)?[23]g$/.test(network?.effectiveType) ||
           source?.waiting || v.seeking || (!owner.ptrScene && v.readyState < 3)) return;
-      import(sceneModule('models.js?v=live29')).then(({warmModels}) =>
+      import(sceneModule('models.js?v=live30')).then(({warmModels}) =>
         warmModels(next.k, raid3dAssetMap, host.dataset.assets, signal, true)).catch(() => {});
     };
     setTimeout(() => {
@@ -920,10 +933,10 @@
       owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
       try {
         if (desiredStyle === 'real3d') {
-          import(sceneModule('models.js?v=live29')).then(({ warmModels }) =>
+          import(sceneModule('models.js?v=live30')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=24'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=25'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -1001,7 +1014,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics33') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics34') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
@@ -1140,10 +1153,20 @@
     preferVideo = false;
     return current.ptr ? practicePTR() : mountScene(sceneStyle, { openPicker: true, forceFull: true });
   };
+  if ($('#film3dView')) $('#film3dView').onclick = () => {
+    if (!hasReal3dFilm()) return;
+    preferVideo = true;
+    filmEdition = 'real3d';
+    if (preparing) return leavePreparation();
+    if (scene) return returnToVideo();
+    if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false);
+  };
   $('#filmView').onclick = () => {
     preferVideo = true;
+    filmEdition = 'pixel';
     if (preparing) return leavePreparation();
-    if (scene) returnToVideo();
+    if (scene) return returnToVideo();
+    if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false);
   };
   quality.onchange = () => {
     const owner = scene || preparing;
@@ -1173,8 +1196,9 @@
     download.dataset.edition = edition;
     download.title = `选择下载版本 · ${boss.label} · ${edition}（MP4）`;
     download.setAttribute('aria-label', download.title);
-    quality.hidden = !live && !boss.light?.[variant];
-    const light = !live && !quality.hidden && quality.value === 'light';
+    const using3dFilm = !live && !startingScene && filmEdition === 'real3d' && hasReal3dFilm(variant);
+    quality.hidden = !live && (using3dFilm || !boss.light?.[variant]);
+    const light = !live && !using3dFilm && !quality.hidden && quality.value === 'light';
     const request = { run, at:t, light, boot:startingScene };
     source = request;
     const locked = savedRate !== null;
@@ -1188,7 +1212,8 @@
     } else if (!live && !startingScene) {
       movie.style.visibility = '';
       v.preload = 'auto';
-      if (!reuse) v.src = (light ? boss.light : boss.films)[variant];
+      const filmUrl = using3dFilm ? boss.films3d[variant] : (light ? boss.light : boss.films)[variant];
+      if (!reuse && v.src !== filmUrl) v.src = filmUrl;
     } else if (isPtrScene()) {
       movie.style.visibility = 'hidden';
       v.preload = run ? 'auto' : 'metadata';
@@ -1330,11 +1355,18 @@
   let filmJob, movieURL;
   function updateDownload() {
     const pixel = filmFields.querySelector(':checked').value === 'pixel';
-    saveFilm.hidden = !pixel;
-    buildFilm.hidden = pixel;
+    const direct3d = !pixel && hasReal3dFilm();
+    saveFilm.hidden = !pixel && !direct3d;
+    buildFilm.hidden = pixel || direct3d;
     saveFilm.removeAttribute('download');
-    saveFilm.href = $('#downloadFilm').dataset.url;
-    saveFilm.textContent = boss.logScene ? '下载战术俯视版' : '下载像素版';
+    const baseUrl = $('#downloadFilm').dataset.url;
+    if (direct3d) {
+      saveFilm.href = baseUrl + (baseUrl.includes('?') ? '&' : '?') + 'edition=real3d';
+      saveFilm.textContent = '下载实景 3D';
+    } else {
+      saveFilm.href = baseUrl;
+      saveFilm.textContent = boss.logScene ? '下载战术俯视版' : '下载像素版';
+    }
     filmStatus.textContent = '';
     filmBar.hidden = true;
   }
@@ -1355,12 +1387,19 @@
     if (playing()) toggle();
     $('#filmSummary').textContent = boss.label+' · '+$('#downloadFilm').dataset.edition;
     filmFields.disabled = false;
-    const export3d = boss.live && !boss.logScene;
+    const direct3d = hasReal3dFilm();
+    const canExport3d = direct3d || Boolean((boss.live && !boss.logScene) || current.ptr);
     const real = filmFields.querySelector('[value=real3d]');
-    real.disabled = !export3d;
-    real.closest('label').hidden = !!boss.logScene || !!current.ptr;
+    real.disabled = !canExport3d;
+    real.closest('label').hidden = !canExport3d;
+    const realHint = real.closest('label').querySelector('small');
+    if (realHint) {
+      realHint.textContent = direct3d
+        ? '直接下载已预录的实景 3D 高清 MP4'
+        : '在本机生成带音轨的实景 3D 高清 MP4，需保持此页打开';
+    }
     $('#filmKind').textContent = boss.logScene ? '战术俯视版' : '像素版';
-    filmFields.querySelector(export3d ? '[value=real3d]' : '[value=pixel]').checked = true;
+    filmFields.querySelector(canExport3d ? '[value=real3d]' : '[value=pixel]').checked = true;
     dismissFilm.textContent = '取消';
     updateDownload();
     filmOptions.showModal();
@@ -1380,12 +1419,14 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live28', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live29', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
+      const variant = activeVariant();
       const blob = await exportMovie({
-        boss, difficulty: current.difficulty, mode, signal, report,
+        boss, difficulty: current.difficulty, journalDifficulty: current.journalDifficulty,
+        ptr: Boolean(current.ptr), mode, signal, report,
         assetBase: host.dataset.assets, assetMap: raid3dAssetMap,
-        audioUrl: mode ? boss.live.full : liveAudioUrl(0, 1),
+        audioUrl: current.ptr ? boss.films[variant] : (mode ? boss.live.full : liveAudioUrl(0, 1)),
       });
       if (signal.aborted) return;
       movieURL = URL.createObjectURL(blob);

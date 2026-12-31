@@ -13,7 +13,8 @@ from django.views.decorators.http import require_GET, require_safe
 
 from botend.services.raid_replay_media import media_segment, track_data, video_download_url
 from botend.services.raid_replay_catalog import (
-    ASSETS_3D_CATALOG, CATALOG, apply_courses, assets_3d, attach_light, attach_live, playback, public_base,
+    ASSETS_3D_CATALOG, CATALOG, FILMS_3D_CATALOG, apply_courses, assets_3d,
+    attach_films_3d, attach_light, attach_live, playback, public_base,
 )
 
 LIVE_CATALOG = CATALOG.with_name('raid_replay_live.json')
@@ -60,6 +61,11 @@ def catalog(*, clips_only=False):
         voices = {}
     attach_live(groups, config, manifest, voices)
     attach_light(groups, light)
+    try:
+        films_3d = {} if clips_only else json.loads(FILMS_3D_CATALOG.read_bytes())
+    except (OSError, ValueError, RecursionError):
+        films_3d = {}
+    attach_films_3d(groups, config, films_3d)
     for group in groups:
         for boss in group["bosses"]:
             if not boss.get("logScene"):
@@ -90,14 +96,22 @@ def download(request, raid, difficulty, boss_id, variant):
     labels = {"lesson": "机制教学", "quiet": "机制教学（无旁白）", "full": "完整录像"}
     if variant not in labels:
         raise Http404
+    edition = request.GET.get("edition", "pixel")
+    if edition not in ("pixel", "real3d"):
+        raise Http404
     for group in catalog(clips_only=request.GET.get("clips") == "1"):
         if (group["raid"], group["difficulty"]) != (raid, difficulty):
             continue
         for boss in group["bosses"]:
-            if boss["k"] != boss_id or variant not in boss["films"]:
+            if boss["k"] != boss_id:
                 continue
-            key = boss["films"][variant].removeprefix(public_base(settings.OSS_CONFIG) + "/")
-            filename = "-".join((group["name"], group["level"], boss["label"], labels[variant])) + ".mp4"
+            pool = boss.get("films3d", {}) if edition == "real3d" else boss["films"]
+            if variant not in pool:
+                continue
+            key = pool[variant].removeprefix(public_base(settings.OSS_CONFIG) + "/")
+            suffix = "实景3D" if edition == "real3d" else ""
+            parts = (group["name"], group["level"], boss["label"], labels[variant]) + ((suffix,) if suffix else ())
+            filename = "-".join(parts) + ".mp4"
             response = HttpResponseRedirect(video_download_url(key, filename))
             response["Referrer-Policy"] = "no-referrer"
             response["X-Robots-Tag"] = "noindex, noarchive"
@@ -132,7 +146,8 @@ def media(request, digest):
     for group in groups:
         for boss in group["bosses"]:
             live = boss.get("live", {})
-            sources = (*boss["films"].values(), *boss.get("light", {}).values(), *boss.get("voices", {}).values(),
+            sources = (*boss["films"].values(), *boss.get("films3d", {}).values(), *boss.get("light", {}).values(),
+                       *boss.get("voices", {}).values(),
                        live.get("full", ""), live.get("lesson", ""), live.get("quiet", ""))
             for url in sources:
                 if url.endswith((f"-{digest}.mp4", f"-{digest}.m4a")):
