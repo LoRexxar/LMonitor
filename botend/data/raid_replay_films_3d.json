@@ -1,7 +1,51 @@
 {
+  "gearhold/heroic/2910": {
+    "full": "raid-replays/gearhold/heroic/2910/3d-full-2bd2a5265cdcc10013d571dd0aa6805bcd30e6ba3d42b43177771950b014ef03.mp4",
+    "lesson": "raid-replays/gearhold/heroic/2910/3d-lesson-bb8415cbec557e24585bf4fcdb4f1148d976d564a4b5d71c44472a84947a4140.mp4",
+    "quiet": "raid-replays/gearhold/heroic/2910/3d-quiet-3df1497260f2e23c01273fd5133e276ca77c8b47b3433b7c0b851c44d3c05b43.mp4"
+  },
   "gearhold/mythic/2910": {
     "lesson": "raid-replays/gearhold/mythic/2910/3d-lesson-d0bf31023cb1f4f9e92a1d79558ef9838bc9c5d701a88f79596ba5a3784a3f5a.mp4",
     "quiet": "raid-replays/gearhold/mythic/2910/3d-quiet-ed136c6591f372da598a5c355d02678d6f09b337dcf58d9c5540866b253181dc.mp4"
+  },
+  "worldcore/heroic/2902": {
+    "full": "raid-replays/worldcore/heroic/2902/3d-full-725dfc6689a6471a22afb42a272bb4afd814d3eb2dd650437ab3759f00069e27.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2902/3d-lesson-d4d6330c3a09289ba0cd9d62c0785b3a7d8a416e1785cd7517eb50a7a94b80e7.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2902/3d-quiet-00265aeaae85ced10ef57228480aea52a05dc4854a45d1b46aa73693d8e9349a.mp4"
+  },
+  "worldcore/heroic/2903": {
+    "full": "raid-replays/worldcore/heroic/2903/3d-full-b429ca9ba508fb806f78c8d2c33f85441c169bb8499cf4ad9f0f135f9ebebfd1.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2903/3d-lesson-73de9846c574e866e3f51599b1487ea82c186794d8c35ad9a776fd9296878fc1.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2903/3d-quiet-6fe1189b257a8a9b3e15820d791e5acf05164040358bb3519b2e8d98f8cf7d64.mp4"
+  },
+  "worldcore/heroic/2904": {
+    "full": "raid-replays/worldcore/heroic/2904/3d-full-eeb9714425da438f30b77ca3a2407bf785e8837a016cacc75ddc631ba4edc18c.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2904/3d-lesson-5513d57fdf22d79df1bb3d73e1ed8a322ec09567da2a01d0dbce0413a652f461.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2904/3d-quiet-dcf437ad4dbde48904e486bec5dc96546795d966142e9572c1ca0a2589ec269b.mp4"
+  },
+  "worldcore/heroic/2905": {
+    "full": "raid-replays/worldcore/heroic/2905/3d-full-ec49c4cb65116cacdb0fab024bc235d51bc1cf167791b2492e1d915fd7377af2.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2905/3d-lesson-fe124da0ca35c7928aea278e2570ec7c0db3a760447bac0457f1781d38cef752.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2905/3d-quiet-8fd19d7d3595e4ebb5a61438f659131329aa27d8a55d35db5c24e203efacd1f9.mp4"
+  },
+  "worldcore/heroic/2906": {
+    "full": "raid-replays/worldcore/heroic/2906/3d-full-e6c49e20b195cbb6ad0738dfc60ab8a7dc25216f19b5a9050a36530594d6b85e.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2906/3d-lesson-2bb742e8ea22412a7c60c6cb43ceff96057d1c853dc223351c677bce3c8eca07.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2906/3d-quiet-8b559799004ea4e44b93d4d5d9374eb675e372347f774412fe49b1466aefd328.mp4"
+  },
+  "worldcore/heroic/2907": {
+    "full": "raid-replays/worldcore/heroic/2907/3d-full-09b99e2437138cbba8c982ce99fb39a38c6c3ef0eb16198322f6955ac3830b7d.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2907/3d-lesson-6f813effb793d05f23c78148e7009851dbb84ffbbf5c34bbd5721551d3bf004b.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2907/3d-quiet-24dcc2faedf34e9579ecda8275b723b378e350c3b58aa20cf924c0f08539ce34.mp4"
+  },
+  "worldcore/heroic/2908": {
+    "full": "raid-replays/worldcore/heroic/2908/3d-full-1c18e3b4020f137bd89f8b51a3c2cff7c5c13fbbe1e27684c6e09ad0db75d9d6.mp4",
+    "lesson": "raid-replays/worldcore/heroic/2908/3d-lesson-bbf34e414905fb5ff93caf1593cb1c57042dbe0175a2ac2f204fc0065674b9a4.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2908/3d-quiet-e56f5d259fd9ea7f11e0d49d0b97a9e1ed2df75815b8ae92408823efbddddde8.mp4"
+  },
+  "worldcore/heroic/2909": {
+    "lesson": "raid-replays/worldcore/heroic/2909/3d-lesson-bae4d93bf3cd2493eed1d2c06ea9902c3cc16e34c1bff49616bc449f7272f215.mp4",
+    "quiet": "raid-replays/worldcore/heroic/2909/3d-quiet-8f4833baff3c376eb8d9d74e64515d77b08e4e242b3a1b806ba73457c79d6c5d.mp4"
   },
   "worldcore/mythic/2902": {
     "full": "raid-replays/worldcore/mythic/2902/3d-full-ff37234bc2d0c587a927a31a2d28ce226152c0de5bfa3e51c68ab837ded2a907.mp4",
