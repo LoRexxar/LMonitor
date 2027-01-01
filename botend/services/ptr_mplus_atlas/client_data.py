@@ -151,6 +151,71 @@ def file_picture(images, path, max_size=None):
     return picture(images, image)
 
 
+def journal_skills(entries, first, section_diff, difficulty, creatures):
+    """只取钥石难度可达的机制。成员由同遭遇的生物顺序确认，不按技能名猜施法者。"""
+    tree = section_tree(entries, first)[0] if first else [(row, 0, 0) for row in entries]
+    sections = []
+    visible = {0}
+    for row, parent, _ in tree:
+        if parent not in visible or not allowed_difficulties(row, section_diff, [DIFFICULTY], difficulty):
+            continue
+        visible.add(int(row['ID']))
+        sections.append(dict(id=int(row['ID']), parent=parent, type=int(row.get('Type') or 0),
+                             spell_id=int(row.get('SpellID') or 0), title=row.get('Title_lang'),
+                             text=row.get('BodyText_lang')))
+    members = [(c['Name_lang'], int(c['OrderIndex'])) for c in creatures]
+    return skill_sections(sections, members)
+
+
+SPELL_LINK = re.compile(r'\|Hspell:(\d+)(?:(?::[^|]*)?\|h([^|]*)\|h)?', re.I)
+
+
+def skill_sections(sections, members=()):
+    groups = {}
+    skills = []
+    for row in sections:
+        title = (row.get('title') or '').strip()
+        body = (row.get('text') or '').strip()
+        sid = row['spell_id']
+        group, member = groups.get(row['parent'], ('', None))
+        if row['type'] == 1 or (not sid and title and not body and row['type'] != 3):
+            orders = [order for name, order in members if name == title]
+            group, member = title, orders[0] if len(orders) == 1 else None
+        # 概览和职责提示自身不当作技能，但不能截断子树。
+        groups[row['id']] = group, member
+        raw = row.get('source_text') or body
+        direct = sid or (body and row['type'] != 3 and title not in ('伤害输出者', '治疗者', '坦克'))
+        if direct or SPELL_LINK.search(raw):
+            skills.append(dict(section=row['id'], spell=sid, title=title, body=body,
+                               group=group, member=member, links=raw, context_only=not direct))
+    return skills
+
+
+def include_links(boss, build, texts=None):
+    """只采手册技能正文中的显式链接，不递归遍历法术库或收集数值变量。"""
+    links = []
+    direct = []
+    for section in boss['sections']:
+        if not section.pop('context_only'):
+            direct.append(section)
+        source = section.pop('links', '')
+        if texts:
+            source += '\n' + (texts.get(section['spell'], {}).get('Description_lang') or '')
+        for value, label in SPELL_LINK.findall(source):
+            sid = int(value)
+            if sid and sid != section['spell']:
+                ref = dict(section, linked=True, via=section['title'], spell=sid, parent_spell=section['spell'],
+                           title=label.strip('[] '), member=None)
+                # 该版“集火”的链接误指食物增益。仅保留章节证据，不取该编号的法术数据。
+                if (build == '12.2.0.71601' and boss['id'] == 1238 and
+                        section['section'] in (10719, 10720) and sid == 168349):
+                    ref.update(spell=0, title='集火', invalid_link=sid)
+                if ref not in links:
+                    links.append(ref)
+    boss['sections'] = direct + links
+    boss['spells'] = sorted({s['spell'] for s in boss['sections'] if s['spell']})
+
+
 def map_data(db2, source, images, *, prepare=None):
     challenges = index(rows(source / 'MapChallengeMode.csv'), 'MapID')
     instances = index(rows(db2 / 'JournalInstance.csv'), 'MapID')
@@ -227,6 +292,7 @@ def map_data(db2, source, images, *, prepare=None):
         raise ValueError('缺少首领难度关系表，请重新准备素材')
     encounter_diff = grouped(rows(links), 'JournalEncounterID') if links.is_file() else {}
     section_diff = grouped(rows(db2 / 'JournalSectionXDifficulty.enUS.csv'), 'JournalEncounterSectionID')
+    creatures = grouped(rows(db2 / 'JournalEncounterCreature.csv'), 'JournalEncounterID')
     sections = grouped(rows(db2 / 'JournalEncounterSection.csv'), 'JournalEncounterID')
     for row in rows(db2 / 'JournalEncounter.csv'):
         map_id = instance_maps.get(row['JournalInstanceID'])
@@ -236,25 +302,22 @@ def map_data(db2, source, images, *, prepare=None):
         ui, jid = int(row['UiMapID']), int(row['ID'])
         if int(row.get('Flags') or 0) & 33 or not allowed_difficulties(row, encounter_diff, [8], difficulty):
             continue
-        visible, spells = set(), set()
-        entries = sections.get(jid, [])
-        tree = (section_tree(entries, int(row['FirstSectionID']))[0] if row.get('FirstSectionID')
-                else [(entry, 0, 0) for entry in entries])
+        skills = journal_skills(sections.get(jid, []), int(row.get('FirstSectionID') or 0),
+                                section_diff, difficulty, creatures.get(jid, []))
         flags = dungeon.setdefault('journal_flags', {})
-        for entry, parent, _ in tree:
-            if (parent and parent not in visible) or not allowed_difficulties(entry, section_diff, [8], difficulty):
+        included = {s['section'] for s in skills}
+        for entry in sections.get(jid, []):
+            sid = int(entry.get('SpellID') or 0)
+            if not sid or int(entry['ID']) not in included:
                 continue
-            visible.add(int(entry['ID']))
-            sid = int(entry['SpellID'])
-            if sid:
-                spells.add(sid)
-                for key, column in (('name', 'Title_lang'), ('description', 'BodyText_lang')):
-                    value = entry.get(column) or ''
-                    if is_translated_chinese(value):
-                        dungeon.setdefault('section_text', {}).setdefault(str(sid), {}).setdefault(key, value)
-                flags[str(sid)] = flags.get(str(sid), 0) | int(entry.get('IconFlags') or 0)
+            for key, column in (('name', 'Title_lang'), ('description', 'BodyText_lang')):
+                value = entry.get(column) or ''
+                if is_translated_chinese(value):
+                    dungeon.setdefault('section_text', {}).setdefault(str(sid), {}).setdefault(key, value)
+            flags[str(sid)] = flags.get(str(sid), 0) | int(entry.get('IconFlags') or 0)
         boss = dict(id=jid, name=row['Name_lang'], order=int(row['OrderIndex']), description=row['Description_lang'])
-        dungeon['journal'].append(dict(boss, spells=sorted(spells)))
+        dungeon['journal'].append(dict(boss, sections=skills,
+                                       spells=sorted({s['spell'] for s in skills if s['spell']})))
         x, y = float(row['Map_0']), float(row['Map_1'])
         if str(ui) in dungeon['bounds'] and 0 < x < 1 and 0 < y < 1:
             dungeon['bosses'].append(dict(boss, floor=ui, x=x, y=y))
@@ -350,8 +413,12 @@ def related_description(target, candidates):
     return bool(texts)
 
 
-def spell_tables(db2, source, ids, relations=None):
+def spell_tables(db2, source, ids, relations=None, encounters=(), build=None):
     texts = index(rows(db2 / 'Spell.csv'))
+    for boss in encounters:
+        if 'sections' in boss:
+            include_links(boss, build, texts)
+            ids.update(boss['spells'])
     english = source / 'Spell.enUS.csv'
     # 12.x 的英文名随 Spell 下发；已有独立名称缓存时优先使用。
     legacy = source / 'SpellName.enUS.csv'
@@ -433,10 +500,15 @@ def spell_tables(db2, source, ids, relations=None):
     return tables
 
 
-def spell_data(db2, source, ids, build, images, *, prepare=None):
+def spell_data(db2, source, ids, build, images, *, prepare=None, encounters=()):
     relations = {}
-    tables = spell_tables(db2, source, ids, relations)
+    tables = spell_tables(db2, source, ids, relations, encounters, build)
     journal = JournalText(tables)
+    for boss in encounters:
+        for entry in boss.get('sections', []):
+            for key in ('title', 'body', 'group'):
+                if entry[key]:
+                    entry[key] = journal.resolve(entry[key], entry.get('parent_spell', entry['spell']), DIFFICULTY)[0]
     cast_times = index(rows(source / 'SpellCastTimes.csv'))
     mechanics = index(rows(source / 'SpellMechanic.csv'))
     categories = defaultdict(list)
@@ -449,8 +521,9 @@ def spell_data(db2, source, ids, build, images, *, prepare=None):
     for sid in sorted(ids | set(journal.names)):
         row = journal.spells.get(sid, {})
         name = journal.names.get(sid, {}).get('Name_lang') or row.get('Name_lang')
-        if not name:
+        if not name and not (sid in ids and (row or journal.effects.get(sid))):
             continue
+        name = name or ''
         misc = next(iter(journal.select(journal.misc.get(sid, []), DIFFICULTY)), {})
         category = next(iter(journal.select(categories[sid], DIFFICULTY)), {})
         text = row.get('Description_lang') or row.get('AuraDescription_lang') or ''

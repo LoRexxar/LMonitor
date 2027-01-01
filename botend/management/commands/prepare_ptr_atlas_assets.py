@@ -149,7 +149,8 @@ class Assets:
             dungeon__map_id__in=maps).values_list('observations', flat=True).iterator(chunk_size=20)
         npcs, ids = lookup_ids(observations)
         ids.update(sid for dungeon in maps.values() for boss in dungeon['journal'] for sid in boss['spells'])
-        client.spell_data(db2, self.out, ids, self.build, {}, prepare=self.image)
+        client.spell_data(db2, self.out, ids, self.build, {}, prepare=self.image,
+                          encounters=[boss for dungeon in maps.values() for boss in dungeon['journal']])
         bosses = {boss['id'] for dungeon in maps.values() for boss in dungeon['journal']}
         npcs.update(npc for npc, (jid, _) in client.JOURNAL_NPC_NAMES.items() if jid in bosses)
         portraits, missing = prepare_portraits(self, db2, npcs, lua)

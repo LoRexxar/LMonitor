@@ -84,7 +84,28 @@
     const timestamp = (seconds) => String(Math.floor(seconds / 60)).padStart(2, '0') + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
     const normalized = (value) => String(value ?? '').trim().toLocaleLowerCase();
     const meta = (id) => data.spells[id] || {};
-    const spellName = (spell) => meta(spell.id).name || spell.original || '技能 #' + spell.id;
+    const chinese = text => /[一-鿿]/.test(text || '');
+    function spellName(spell) {
+        const name = meta(spell.id).name || spell.original;
+        const title = spell.sections?.[0]?.title;
+        if (!chinese(name) && chinese(title)) return title;
+        return name || title || (spell.id > 0 ? '技能 #' + spell.id : '手册机制');
+    }
+    const manualText = spell => spell.sections?.find(s => !s.linked && chinese(s.body))?.body;
+    const owner = unit => unit.role === 'encounter' ? unit.name + '遭遇' : unit.name;
+    const sectionLabel = entry => [...new Set([entry.encounter, entry.group, entry.via, entry.title].filter(Boolean))].join(' › ');
+    const unitLabel = unit => unit.id < 0 ? '手册遭遇' : '#' + unit.id;
+
+    function journalNote(spell) {
+        const entry = spell.sections?.[0];
+        if (!entry) return '';
+        if (entry.invalid_link) return '客户端链接 #' + entry.invalid_link + ' 指向不符，仅展示手册说明';
+        const assessment = meta(spell.id).assessment;
+        const effects = assessment?.effects?.map(e => e.Effect).filter(Boolean) || [];
+        if (effects.length) return 'DBC 效果 ' + [...new Set(effects)].join('、');
+        if (Object.keys(assessment?.sources || {}).length) return '见客户端基础字段';
+        return spell.id > 0 ? '暂无同版法术数据' : '手册未提供技能编号';
+    }
     const scopedRun = () => data.runs[state.run];
     const selectedWave = () => state.review?.waves.find(wave => String(wave.id) === state.wave);
     const currentWaveUnits = () => state.wave === 'outside' ? state.review?.unassigned : selectedWave()?.units;
@@ -583,7 +604,8 @@
         return ids.find(id => {
             const info = abilityFor(unit, id);
             const text = [id, unit.id, unit.name, unit.original, info.name, info.original, info.description, info.mechanic,
-                spell.id, spellName(spell), spell.original, info.name_original, info.description_original, unit.name_original].some(value => normalized(value).includes(query));
+                spell.id, spellName(spell), spell.original, info.name_original, info.description_original, unit.name_original,
+                ...(spell.sections || []).flatMap(s => [sectionLabel(s), s.body, s.section, s.invalid_link, ...s.npcs])].some(value => normalized(value).includes(query));
             if (!text || !accepts('school', v => info.school?.includes(v)) ||
                 !accepts('alert', v => meta(spell.id).alerts?.includes(v)) ||
                 !accepts('dispel', v => info.dispel === v)) return false;
@@ -664,16 +686,22 @@
             item.setAttribute('aria-pressed', String(same));
             const name = node('span', 'atlas-skill-name');
             name.append(translated(node('strong', '', spellName(spell)), meta(spell.id).name_original));
-            if (destination === at('list')) name.append(translated(node('small', '', unit.name + ' · #' + spell.id), unit.name_original));
+            if (destination === at('list')) name.append(translated(node('small', '', owner(unit) + (spell.id > 0 ? ' · #' + spell.id : ' · 手册章节')), unit.name_original));
             const copy = node('span', 'atlas-skill-effect');
             copy.append(node('span', 'atlas-summary', (matched !== spell.id ? '触发 ' + (info.name || '#' + matched) + ' · ' : '') +
-                (text.description || '客户端暂无该技能说明')));
+                ((matched === spell.id && !chinese(text.description) && manualText(spell)) || text.description || spell.sections?.find(s => !s.linked)?.body || journalNote(spell) || '客户端暂无该技能说明')));
             translated(copy.firstChild, text.description_original);
             const a = meta(spell.id).assessment;
             const details = [meta(spell.id).cast > 0 ? meta(spell.id).cast / 1000 + ' 秒' : '',
                 ...(a?.targets || []).map(selectorName), ...(a?.controls || []).map(k => cc[k])].filter(Boolean);
             if (details.length) copy.append(node('small', '', details.join(' · ')));
             const badges = node('span', 'atlas-skill-actions');
+            if (spell.sections?.length) {
+                const entry = spell.sections[0];
+                const source = entry.linked ? '手册关联' : '冒险手册';
+                badges.append(tag(source + (spell.evidence.length ? ' · 有日志' : ' · 未实测'), 'atlas-journal'));
+                if (entry.group && entry.group !== unit.name) name.append(node('small', '', entry.group));
+            }
             const t = spell.targeting;
             if (t?.tank || t?.non_tank) {
                 const badge = tag('坦 ' + t.tank + ' · 非坦 ' + t.non_tank, 'atlas-target-counts');
@@ -728,11 +756,23 @@
         const head = node('div', 'atlas-detail-icon');
         const skillIcon = icon(ability);
         if (skillIcon.firstElementChild) skillIcon.firstElementChild.loading = 'eager';
-        head.append(skillIcon, translated(node('p', '', unit.name + ' · 技能 #' + spell.id), unit.name_original));
+        head.append(skillIcon, translated(node('p', '', owner(unit) + (spell.id > 0 ? ' · 技能 #' + spell.id : ' · 手册章节')), unit.name_original));
         const body = [head];
+        if (spell.sections?.length) {
+            body.push(tag(spell.evidence.length ? '有日志记录' : '手册补充 · 未实测', 'atlas-journal'));
+            for (const entry of spell.sections) {
+                body.push(node('p', '', (entry.linked ? '手册关联技能' : '冒险手册') + ' · 章节 ' + entry.section + ' · ' + sectionLabel(entry)));
+                if (entry.body && entry.body !== ability.description) {
+                    body.push(node('p', 'atlas-description', (entry.linked ? '引用原文 · ' : '') + entry.body));
+                }
+            }
+            if (!ability.description) body.push(node('p', '', journalNote(spell)));
+        }
         if (ability.description) body.push(tag(ability.description_original ? 'AI 译文' : ability.description_source === 'translation' ? '客户端正文暂译' : '客户端正文'));
         if (ability.description_from_spell_id) body.push(tag('关联技能正文（#' + ability.description_from_spell_id + '）'));
-        body.push(translated(node('p', 'atlas-description', ability.description || '客户端暂无该技能说明'), ability.description_original));
+        if (ability.description || !spell.sections?.length) {
+            body.push(translated(node('p', 'atlas-description', ability.description || '客户端暂无该技能说明'), ability.description_original));
+        }
         if (ability.source_text) {
             const original = node('details', 'atlas-original');
             original.append(node('summary', '', '查看正文原文'), node('p', 'atlas-description', ability.source_text));
@@ -758,7 +798,8 @@
         const flags = ability.assessment?.reflection || [];
         reflect.append(node('h3', '', '法术反射 · ' + (flags.map(k => label[k]).join(' · ') || '无明确标记')));
         if (!flags.length) reflect.append(node('p', '', '现有字段无法确认是否会返伤。'));
-        body.push(spellEvidence(spell), reflect, controlDetails(unit));
+        if (ability.assessment || spell.evidence.length) body.push(spellEvidence(spell), reflect);
+        if (!unit.journal) body.push(controlDetails(unit));
         const evidence = node('section', 'atlas-evidence-block');
         evidence.append(node('h3', '', 'WCL 日志证据'));
         const periodLabels = ['发布前历史观察', '构建未核实'];
@@ -789,7 +830,7 @@
         }
         if (!spell.evidence.length) evidence.append(node('p', '', '暂无该技能的战斗事件样本。'));
         body.push(evidence);
-        if (state.mode !== 'review' || unit.points.length) body.splice(1, 0, button('atlas-inline', '在地图定位', () => {
+        if (!unit.journal && (state.mode !== 'review' || unit.points.length)) body.splice(1, 0, button('atlas-inline', '在地图定位', () => {
             if (state.mode === 'catalog' && unit.points.length && !unit.points.some(point => point[3] === state.run)) {
                 state.run = unit.points.at(-1)[3];
             }
@@ -807,7 +848,7 @@
         const present = new Set(sourceEntries().map(unit => unit.id));
         const options = data.units.filter(unit => present.has(unit.id) || state.npcs.has(unit.id));
         const selected = options.filter(unit => present.has(unit.id) && state.npcs.has(unit.id) && acceptsNPC(unit.id));
-        at('npc-proof').replaceChildren(...selected.map(controlDetails));
+        at('npc-proof').replaceChildren(...selected.filter(unit => !unit.journal).map(controlDetails));
         const matching = options.filter(unit => acceptsNPC(unit.id)).filter(unit => !search || [unit.id, unit.name, unit.original].some(v => normalized(v).includes(search)));
         target.replaceChildren(...matching.map(unit => {
             const row = node('label', 'atlas-npc-choice');
@@ -821,7 +862,7 @@
             });
             const title = translated(node('span', '', unit.name), unit.name_original);
             appendControlTags(title, unit);
-            row.append(input, title, node('small', '', '#' + unit.id));
+            row.append(input, title, node('small', '', unitLabel(unit)));
             return row;
         }));
         if (!matching.length) target.append(node('p', 'atlas-empty', '当前范围无匹配怪物。'));
@@ -1013,10 +1054,10 @@
             header.dataset.monster = unit.id;
             header.setAttribute('aria-expanded', String(open));
             const title = translated(node('span', 'atlas-monster-name', unit.name), unit.name_original);
-            if (duplicateNames.has(unit.name)) title.append(node('small', '', '#' + unit.id));
-            if (unit.role === 'boss') {
+            if (duplicateNames.has(unit.name)) title.append(node('small', '', unitLabel(unit)));
+            if (unit.role === 'boss' || unit.role === 'encounter') {
                 header.classList.add('atlas-boss');
-                title.prepend(tag('★ 首领', 'atlas-boss-mark'));
+                title.prepend(tag(unit.id < 0 ? '手册遭遇' : '★ 首领', 'atlas-boss-mark'));
             }
             if (unit.portrait) title.prepend(portrait(unit));
             appendControlTags(title, unit);
@@ -1038,8 +1079,17 @@
             const panel = node('div', 'atlas-monster-skills');
             const tools = node('div', 'atlas-unit-tools');
             if (unit.portrait) tools.append(portrait(unit));
-            tools.append(node('span', '', 'NPC #' + [unit.id, ...(unit.alias_ids || [])].join(' / #')));
+            tools.append(node('span', '', unit.id < 0 ? '手册分组 · 施法单位未确认' : 'NPC #' + [unit.id, ...(unit.alias_ids || [])].join(' / #')));
             if (!unit.journal) tools.append(controlDetails(unit));
+            if (catalog && (unit.role === 'boss' || unit.role === 'encounter')) {
+                const related = data.units.flatMap(u => u.spells).flatMap(s => s.sections || [])
+                    .find(s => s.npcs.includes(unit.id) || s.encounter_id === -unit.id);
+                if (related) tools.append(button('atlas-inline', '查看遭遇关联技能', () => {
+                    state.npcs.clear();
+                    at('search').value = related.encounter;
+                    changed();
+                }));
+            }
             panel.append(tools);
             if (unit.spells.length) {
                 const skills = node('div');

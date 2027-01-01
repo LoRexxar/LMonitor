@@ -89,3 +89,15 @@ node --check static/portal/js/ptr-mplus-atlas.js
 - botend/management/commands/sync_ptr_mplus_atlas.py 提供初始化与补采入口。botend/controller/plugins/portal/PtrMplusMonitor.py 接入既有调度。
 - LMonitor/urls.py、botend/portal/ptr_mplus_atlas.py、templates/portal/ptr_mplus_atlas.html、共享头部及同名样式脚本负责页面和资源访问。
 - botend/tests/test_ptr_mplus_atlas.py 提供定向回归。正式 MDT 导入、默认版本、路线、地图点位和更新模块无代码改动。
+
+## 钥石手册补齐与旧目录刷新
+
+怪物目录按同副本、同遭遇的史诗钥石难度（8）补齐。单场和波次仍只显示日志。技能编号相同时保留原记录及施法单位，在原行附手册章节。未观察到的技能只在归属明确时补到成员，其他机制、召唤物分组和仅由正文链接得知的技能放入“手册遭遇”，不据此推断敌我。可从首领展开“查看遭遇关联技能”，或搜索中文名、编号。正文无编号的机制保留说明，概览和职责提示仅取明确的法术链接，不收数值宏。
+
+以下命令原子补齐当前八本目录，需已发布同构建手册。建议同时提供经校验的本地 DB2 和素材，以读取原图鉴未收录的链接字段。省略两个目录时只读取已有数据库。命令不请求 WCL、不重选样本，不重算顺序或统计，重复执行可检查各图 changed 是否均为 false。勿遗漏 --refresh-journal，否则会执行完整客户端导入。
+
+```powershell
+python manage.py sync_ptr_mplus_atlas --refresh-journal --build 12.2.0.71601 --db2 .cache/wago-instance-changes/wowxptr/12.2.0.71601/zhCN --assets .cache/ptr-mplus-atlas/source/12.2.0.71601/assets
+```
+
+71601 核对口径为 30 个遭遇内去重的 236 个直接编号，以及手册正文 34 个额外链接。其中钢铁码头章节 10719、10720 的“集火”链接 168349 指向食物增益，仅作错链说明。1323684 保留章节依据，缺字段时不推断效果。1328538 的效果编号 179 可从原始字段核对。今后完整导入也会解析同难度技能树和原始正文链接。

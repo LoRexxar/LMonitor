@@ -20,7 +20,7 @@ from botend.services.wow_instance_spell_text import is_section_title, is_transla
 from botend.services.ptr_mplus_collector import PtrWclClient
 from botend.services.ptr_mplus_selection import sync_timers_from_challenge_mode_csv
 from .client_data import (ALERT_KEYS, JOURNAL_NPC_NAMES, build_sources, canonical, creature_data,
-                          enemy_forces, map_data, related_description, spell_data, spell_key)
+                          enemy_forces, include_links, map_data, related_description, skill_sections, spell_data, spell_key)
 from .portraits import load_portraits
 from .localization import localize, official_text, restore_section_names
 from .npc_control import control_groups, fetch_control
@@ -135,6 +135,63 @@ def review_projection(observations):
     return review
 
 
+def merge_journal(data, units):
+    """先索引实测，再逐遭遇补缺。负键仅用于目录内的遭遇和无编号章节。"""
+    # 重放时仅重建上次附加的手册行，不重选样、不重排或重算日志。
+    units[:] = [u for u in units if not u.get('journal')]
+    by_id = {u['id']: u for u in units}
+    observed = defaultdict(list)
+    for unit in units:
+        unit['spells'] = [s for s in unit['spells'] if s.get('evidence') or not s.get('sections')]
+        for spell in unit['spells']:
+            spell.pop('sections', None)
+            observed[spell['id']].append((unit['id'], spell))
+    for boss in data.get('journal', []):
+        jid = boss['id']
+        members = {order: canonical(npc) for npc, (enc, order) in JOURNAL_NPC_NAMES.items() if enc == jid}
+        names = {npc: by_id.get(npc, data.get('names', {}).get(str(npc), {})).get('name')
+                 for npc in members.values()}
+        sections = boss.get('sections')
+        if sections is None:
+            sections = [dict(spell=sid, title='', group='', body='') for sid in boss['spells']]
+        added, invalid = {}, {}
+        for section in sections:
+            sid = section['spell'] or -section['section']
+            if section.get('invalid_link'):
+                sid = invalid.setdefault(section['invalid_link'], sid)
+            group = section['group']
+            member = members.get(section.get('member'))
+            if not member and group:
+                matched = [npc for npc, name in names.items() if name == group]
+                if len(matched) == 1:
+                    member = matched[0]
+            if len(members) == 1 and (not group or group == boss['name']):
+                member = next(iter(members.values()))
+            if section.get('linked'):
+                member = None
+            rows = [row for npc, row in observed[sid] if npc in members.values()]
+            if not rows:
+                # 相同法术也可能由小怪施放，仅关联手册出处，不改变施法者或角色。
+                rows = [row for npc, row in observed[sid] if npc not in JOURNAL_NPC_NAMES]
+            if not rows:
+                if sid not in added:
+                    key = member or -jid
+                    if key not in by_id:
+                        unit = dict(id=key, name=names.get(key) or (group if member and group else boss['name']),
+                                    role='boss' if member else 'encounter', journal=True, points=[], runs=[], spells=[])
+                        portrait = data.get('portraits', {}).get(str(key))
+                        if portrait:
+                            unit['portrait'] = portrait
+                        by_id[key] = unit
+                        units.append(unit)
+                    added[sid] = dict(id=sid, types={}, evidence=[])
+                    by_id[key]['spells'].append(added[sid])
+                rows = [added[sid]]
+            for row in rows:
+                row.setdefault('sections', []).append(dict(section, encounter=boss['name'],
+                                                            encounter_id=jid, npcs=list(members.values())))
+
+
 def summarize(dungeon, samples):
     client_data = dungeon.client_data
     projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors')}
@@ -197,12 +254,8 @@ def summarize(dungeon, samples):
         ))
     unit_list = sorted(units.values(), key=lambda unit: (unit['first_progress'] is None,
         unit['first_progress'], ROLES.index(unit['role']), unit['id']))
-    if not runs:
-        for boss in client_data['journal']:
-            unit_list.append(dict(id=boss['id'], name=boss['name'], role='boss', journal=True,
-                                  description=boss['description'], points=[], runs=[],
-                                  spells=[dict(id=sid, types={}, evidence=[]) for sid in boss['spells']]))
-            used_spells.update(map(str, boss['spells']))
+    for boss in client_data.get('journal', []):
+        used_spells.update(map(str, boss['spells']))
     used_spells.update(str(effect['trigger']) for sid in list(used_spells)
                        for effect in client_data['spells'].get(sid, {}).get('effects', []) if effect.get('trigger'))
     spells = {sid: deepcopy(client_data['spells'].get(sid, {})) for sid in sorted(used_spells)}
@@ -210,8 +263,11 @@ def summarize(dungeon, samples):
         if is_section_title(item.get('name')):
             item['name'] = '' if is_section_title(item.get('original')) else item.get('original', '')
             item.pop('name_source', None)
+    merge_journal(client_data, unit_list)
     for unit in unit_list:
         for spell in unit['spells']:
+            if not spell['evidence']:
+                continue
             sid = str(spell['id'])
             spell['targeting'] = target_counts(merge(totals[unit['id'], sid]))
             if (spell.get('original') and not is_section_title(spell['original'])
@@ -219,18 +275,18 @@ def summarize(dungeon, samples):
                 spells[sid].update(name=spell['original'], name_source='wcl')
         # 同 NPC 兜底正文不能写入跨 NPC 共享的法术表。
         by_name = defaultdict(list)
-        for item in unit['spells']:
+        # 新增手册行不能参与实测行的同名正文推断，旧无章节快照仍沿用原有兜底。
+        comparable = [s for s in unit['spells'] if s['evidence'] or not s['sections'][0].get('section')]
+        for item in comparable:
             data = spells[str(item['id'])]
             name = spell_key(data.get('name'))
             if name:
                 by_name[name].append((item['id'], data))
-        for item in unit['spells']:
+        for item in comparable:
             data = spells[str(item['id'])]
             if not (data.get('description') or data.get('description_ambiguous') or data.get('description_unresolved')):
                 related_description(item, by_name[spell_key(data.get('name'))])
         npc = unit['id']
-        if unit.get('journal'):
-            npc = next((n for n, member in JOURNAL_NPC_NAMES.items() if member == (npc, 0)), None)
         portrait = client_data.get('portraits', {}).get(str(canonical(npc)))
         if portrait:
             unit['portrait'] = portrait
@@ -301,6 +357,89 @@ def project_dungeon(dungeon):
     if dungeon.projection != result:
         dungeon.projection = result
         dungeon.save(update_fields=['projection'])
+
+
+def supplement_projection(data, projection, translations=None):
+    new = {}
+    merge_journal(data, projection['units'])
+    for boss in data['journal']:
+        for sid in map(str, boss['spells']):
+            if data['spells'].get(sid) and sid not in projection['spells']:
+                item = deepcopy(data['spells'].get(sid, {}))
+                mask = data.get('journal_flags', {}).get(sid, 0)
+                item['alerts'] = [key for i, key in enumerate(ALERT_KEYS) if mask & (1 << i)]
+                new[sid] = item
+    localize(dict(units=[], bosses=[], spells=new), translations or {})
+    projection['spells'].update(new)
+
+
+def refresh_journal(version=None, db2=None, assets=None):
+    """读取当前 PTR 手册和已存目录，绝不调用日志采集或重新选样。"""
+    from botend.journal_models import JournalState
+    from botend.services.journal_ptr_season import KEYSTONE_IDS, TARGETS, preview_id
+
+    build = current_build()
+    if not build or (version and version != build.version):
+        raise ValueError('当前图鉴构建不符')
+    state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
+    release = state.active_release
+    if not release:
+        raise ValueError('未发布冒险手册')
+    overlays = release.manifest.get('ptr_overlays', {})
+    catalog = {}
+    for iid in sorted(KEYSTONE_IDS):
+        key = preview_id(iid)
+        mid = TARGETS[iid][0]
+        if overlays.get(str(key), {}).get('source_build') != build.version:
+            raise ValueError(f'{mid} 手册与图鉴构建不一致')
+        bosses = catalog[mid] = {}
+        for entry in release.instances.get(journal_id=key).encounters.all():
+            payload = entry.payload
+            if 8 not in payload['difficulty_ids']:
+                continue
+            sections = skill_sections([dict(row, text=row['descriptions'].get('8', ''))
+                                       for row in payload['sections'] if 8 in row['difficulty_ids']])
+            boss = bosses[entry.journal_id] = dict(id=entry.journal_id, sections=sections)
+            include_links(boss, build.version)
+    images, metadata = {}, {}
+    if db2:
+        sources = build_sources(build.version, db2, assets)
+        for field in ('verified_db2', 'supplemental_db2', 'casc'):
+            if build.sources[field] != sources[field]:
+                raise ValueError(f'与现有图鉴来源不符 {field}')
+        ids = {sid for bosses in catalog.values() for boss in bosses.values() for sid in boss['spells']}
+        metadata = spell_data(db2, assets, ids, build.version, images)
+
+    result = {}
+    with transaction.atomic():
+        active = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
+        if (current_build().pk != active.pk or active.sources != build.sources or
+                JournalState.objects.select_for_update().get(pk=state.pk).active_release_id != release.pk):
+            raise ValueError('构建或手册已切换')
+        for dungeon in active.dungeons.select_for_update().order_by('map_id'):
+            data = dungeon.client_data
+            mid = dungeon.map_id
+            before = deepcopy((data, dungeon.projection))
+            if not catalog[mid] or set(catalog[mid]) != {boss['id'] for boss in data['journal']}:
+                raise ValueError(f'{mid} 手册遭遇不匹配')
+            for boss in data['journal']:
+                extra = catalog[mid][boss['id']]
+                if not set(boss['spells']).issubset(extra['spells']):
+                    raise ValueError(f'{mid} 手册缺少原有技能')
+                boss.update(extra)
+                for sid in boss['spells']:
+                    if sid in metadata and not data['spells'].get(str(sid)):
+                        data['spells'][str(sid)] = metadata[sid]
+            supplement_projection(data, dungeon.projection, active.translations)
+            changed = before != (data, dungeon.projection)
+            if changed:
+                dungeon.save(update_fields=['client_data', 'projection'])
+            result[mid] = dict(changed=changed, encounters=len(data['journal']),
+                               spells=sum(len(b['spells']) for b in data['journal']))
+        if result.keys() != catalog.keys():
+            raise ValueError('轮换地图不完整')
+        PtrAtlasAsset.objects.bulk_create(list(asset_rows(images)), ignore_conflicts=True)
+    return result
 
 
 def prepare_sample(report, dungeon_data, *, digest=None, player_roles=None):
@@ -374,7 +513,7 @@ def enrich(data, observations, db2, assets, version, images):
     npc_ids, spell_ids = lookup_ids(observations)
     spell_ids.update(sid for boss in data['journal'] for sid in boss['spells'])
     data['names'] = {str(k): v for k, v in creature_data(db2, assets, npc_ids, version).items()}
-    data['spells'] = {str(k): v for k, v in spell_data(db2, assets, spell_ids, version, images).items()}
+    data['spells'] = {str(k): v for k, v in spell_data(db2, assets, spell_ids, version, images, encounters=data['journal']).items()}
 
 
 def carry_samples(dungeon, previous):

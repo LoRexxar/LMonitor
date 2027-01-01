@@ -7,7 +7,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.services.ptr_mplus_atlas.storage import (
-    DEFAULT_BUILD, auto_control, current_build, import_client, refresh_discovered, refresh_targeting, supplement_control,
+    DEFAULT_BUILD, auto_control, current_build, import_client, refresh_discovered, refresh_journal, refresh_targeting, supplement_control,
 )
 
 
@@ -20,6 +20,7 @@ class Command(BaseCommand):
         parser.add_argument('--assets', type=Path, help='同构建补充 DB2 与 CASC 导出目录')
         parser.add_argument('--replay', type=Path, help='Zone 64 公开报告事件缓存目录')
         actions = parser.add_mutually_exclusive_group()
+        actions.add_argument('--refresh-journal', action='store_true', help='仅按同版手册补齐当前目录，可带同源 DB2 和素材')
         actions.add_argument('--fetch', type=int, metavar='场次', help='按已发现的报告补采，最多 20 场')
 
         actions.add_argument('--refresh-all', action='store_true', help='刷新八本、补名单并为入选场次补控场')
@@ -37,6 +38,15 @@ class Command(BaseCommand):
         if len(controls) > 6 or not all(controls):
             raise CommandError('--control 接受报告代码-场次编号，每次最多 6 场')
         action = options['refresh_targeting'] or fetch is not None or controls or options['refresh_all'] or options['translate'] or options['backfill']
+        if options['refresh_journal']:
+            if action or replay or bool(db2) != bool(assets):
+                raise CommandError('补手册须独立执行，--db2 和 --assets 须成对指定')
+            try:
+                result = refresh_journal(build, db2, assets)
+            except (OSError, ValueError, KeyError, TypeError, OverflowError) as error:
+                raise CommandError(f'补手册失败：{error}') from error
+            self.stdout.write(json.dumps(result, ensure_ascii=False, sort_keys=True))
+            return
         if bool(db2) != bool(assets) or (replay and not db2) or not (db2 or action):
             raise CommandError('初始化需要 --db2 和 --assets，可搭配 --replay。在线增量使用 --fetch，指定场次补证使用 --control。')
         if fetch is not None and not 0 <= fetch <= 20:

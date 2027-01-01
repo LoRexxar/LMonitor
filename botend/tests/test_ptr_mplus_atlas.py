@@ -615,3 +615,73 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(spell['description'], '尖塔爆发，持续8秒。')
         self.assertEqual(spell['description_original'], original)
         self.assertEqual(self.dungeon.client_data['spells']['1335986']['name'], '第11部分')
+
+    def test_journal_supplement_preserves_log_and_associates_only_same_encounter(self):
+        from copy import deepcopy
+        from botend.services.ptr_mplus_atlas.storage import supplement_projection
+
+        units = [dict(id=npc, name=name, first_progress=0.27, spells=[
+            dict(id=sid, types={'cast': 2}, evidence=[dict(run=0)])])
+            for npc, name, sid in [(42333, '艾苏尔', 1), (277288, '狂信者', 2), (43214, '岩皮', 3)]]
+        result = dict(units=units, spells={'1': {'name': '原名'}}, runs=[{'level': 16}])
+        old = deepcopy(result)
+        data = dict(spells={'1': {'name': '别名'}, '3': {'name': 'Test'}}, journal=[
+            dict(id=113, name='艾苏尔', spells=[1, 2, 3, 4], sections=[
+                dict(section=n, spell=sid, group=group, title='标题', body='说明')
+                for n, (sid, group) in enumerate([(1, ''), (2, '狂热者'), (3, ''), (4, '狂热者'), (4, '狂热者')], 10)])])
+        supplement_projection(data, result, {'Test': '测试'})
+        self.assertEqual(result['spells']['1']['name'], '原名')
+        self.assertEqual(result['spells']['3']['name'], '测试')
+        self.assertEqual([[s['id'] for s in u['spells']] for u in units], [[1, 3], [2], [3], [4]])
+        self.assertNotIn('sections', units[2]['spells'][0])
+        self.assertEqual(units[-1]['role'], 'encounter')
+        self.assertEqual(units[-1]['spells'][0]['evidence'], [])
+        once = deepcopy(result)
+        supplement_projection(data, result)
+        self.assertEqual(once, result)
+        for a, b in zip(old['units'], units):
+            self.assertEqual(a['first_progress'], b['first_progress'])
+            self.assertEqual(a['spells'][0]['evidence'], b['spells'][0]['evidence'])
+
+    def test_refresh_journal_only_updates_catalog_and_repeats_without_changes(self):
+        from botend.journal_models import JournalState, JournalRelease, JournalInstance, JournalEncounter
+        from botend.services.ptr_mplus_atlas.storage import refresh_journal
+        from botend.services.journal_ptr_season import preview_id
+
+        key = preview_id(67)
+        release = JournalRelease.objects.create(build=self.version, manifest={
+            'ptr_overlays': {str(key): {'source_build': self.version}}})
+        JournalState.objects.create(active_release=release)
+        instance = JournalInstance.objects.create(release=release, journal_id=key, kind='dungeon', name='巨石之核')
+
+        def section(n, sid, kind, text, ds=(8,)):
+            return dict(id=n, parent=3 if n == 4 else 0, spell_id=sid, type=kind, title='机制',
+                        difficulty_ids=list(ds), descriptions={'8': text}, source_text=text)
+
+        JournalEncounter.objects.create(instance=instance, journal_id=110, name='克伯鲁斯', payload={
+            'difficulty_ids': [8], 'sections': [
+                section(3, 0, 3, '|Hspell:118|h[钻地]|h $119s1'), section(4, 11, 2, '说明'),
+                section(5, 0, 1, '召唤说明'), section(6, 12, 2, '其他难度', [1])]})
+        self.dungeon.client_data['journal'] = [dict(id=110, name='克伯鲁斯', spells=[11])]
+        self.dungeon.save()
+        with patch('botend.services.journal_ptr_season.KEYSTONE_IDS', {67}), patch(
+                'botend.services.ptr_mplus_atlas.storage.selected_samples', side_effect=AssertionError):
+            self.assertTrue(refresh_journal()[725]['changed'])
+            self.assertFalse(refresh_journal()[725]['changed'])
+            release.manifest['ptr_overlays'][str(key)]['source_build'] = '其他版本'
+            release.save()
+            with self.assertRaises(ValueError):
+                refresh_journal()
+        self.dungeon.refresh_from_db()
+        self.assertEqual({s['id'] for u in self.dungeon.projection['units'] for s in u['spells']}, {11, -5, 118})
+        self.assertFalse(self.dungeon.samples.exists())
+
+    def test_db2_links_from_overview_and_spell_keep_wrong_link_as_provenance_only(self):
+        from botend.services.ptr_mplus_atlas.client_data import journal_skills, include_links
+        entries = [dict(ID='10719', Type='3', FirstChildSectionID='2', BodyText_lang='|Hspell:168349|h[集火]|h'),
+                   dict(ID='2', Type='2', SpellID='168348', NextSiblingSectionID='3'),
+                   dict(ID='3', Type='2', SpellID='99', Flags='2')]
+        boss = dict(id=1238, sections=journal_skills(entries, 10719, {3: [{'DifficultyID': 1}]}, {}, []))
+        include_links(boss, '12.2.0.71601', {168348: {'Description_lang': '|Hspell:123|h[技能]|h $456s1'}})
+        self.assertEqual(boss['spells'], [123, 168348])
+        self.assertEqual(boss['sections'][1]['invalid_link'], 168349)
