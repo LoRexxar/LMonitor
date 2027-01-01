@@ -711,7 +711,7 @@ class PtrMplusAtlasTests(TestCase):
         from botend.services.journal_ptr_season import preview_id
 
         key = preview_id(67)
-        release = JournalRelease.objects.create(build=self.version, manifest={
+        release = JournalRelease.objects.create(build=self.version, status='completed', manifest={
             'ptr_overlays': {str(key): {'source_build': self.version}}})
         JournalState.objects.create(active_release=release)
         instance = JournalInstance.objects.create(release=release, journal_id=key, kind='dungeon', name='巨石之核')
@@ -746,4 +746,9 @@ class PtrMplusAtlasTests(TestCase):
         boss = dict(id=1238, sections=journal_skills(entries, 10719, {3: [{'DifficultyID': 1}]}, {}, []))
         include_links(boss, '12.2.0.71601', {168348: {'Description_lang': '|Hspell:123|h[技能]|h $456s1'}})
         self.assertEqual(boss['spells'], [123, 168348])
+        self.assertEqual(boss['sections'][1]['invalid_link'], 168349)
+        entries[0]['BodyText_lang'] += ' |Hspell:777|h[集火]|h'
+        boss = dict(id=1238, sections=journal_skills(entries, 10719, {3: [{'DifficultyID': 1}]}, {}, []))
+        include_links(boss, '13.0.0.80001')
+        self.assertEqual(boss['spells'], [777, 168348])
         self.assertEqual(boss['sections'][1]['invalid_link'], 168349)

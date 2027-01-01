@@ -94,7 +94,7 @@ def verified_sources(build, db2):
 
 def build_sources(build, db2, assets):
     casc = next((row for row in json.loads((assets / 'builds.json').read_bytes())['wowxptr']
-                 if row['version'] == build), None)
+                 if row['version'] == build and row.get('product', 'wowxptr') == 'wowxptr'), None)
     if not casc:
         raise ValueError('CASC 构建清单未找到请求的 wowxptr 版本')
     release = parse_datetime(casc['created_at'])
@@ -206,8 +206,8 @@ def include_links(boss, build, texts=None):
             if sid and sid != section['spell']:
                 ref = dict(section, linked=True, via=section['title'], spell=sid, parent_spell=section['spell'],
                            title=label.strip('[] '), member=None)
-                # 该版“集火”的链接误指食物增益。仅保留章节证据，不取该编号的法术数据。
-                if (build == '12.2.0.71601' and boss['id'] == 1238 and
+                # “集火”的链接误指食物增益。仅保留章节证据，不取该编号的法术数据。
+                if (boss['id'] == 1238 and
                         section['section'] in (10719, 10720) and sid == 168349):
                     ref.update(spell=0, title='集火', invalid_link=sid)
                 if ref not in links:
@@ -312,7 +312,7 @@ def map_data(db2, source, images, *, prepare=None):
                 continue
             for key, column in (('name', 'Title_lang'), ('description', 'BodyText_lang')):
                 value = entry.get(column) or ''
-                if is_translated_chinese(value):
+                if is_translated_chinese(value) and not re.fullmatch(r'第\s*\d+\s*区', value.strip()):
                     dungeon.setdefault('section_text', {}).setdefault(str(sid), {}).setdefault(key, value)
             flags[str(sid)] = flags.get(str(sid), 0) | int(entry.get('IconFlags') or 0)
         boss = dict(id=jid, name=row['Name_lang'], order=int(row['OrderIndex']), description=row['Description_lang'])

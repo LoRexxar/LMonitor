@@ -150,6 +150,127 @@ class AtlasAssetsTests(TestCase):
         original.refresh_from_db()
         self.assertEqual(original.content, b'other')
 
+    def test_follow_ptr_without_new_logs_and_late_journal(self):
+        from botend.journal_models import JournalState, JournalRelease, JournalInstance, JournalEncounter
+        from botend.models import PtrAtlasAttempt, WowWagoBuildEvent
+        from botend.services.journal_ptr_season import KEYSTONE_IDS, TARGETS, preview_id
+        from botend.services.ptr_mplus_atlas.follow import follow_ptr
+        from botend.services.ptr_mplus_atlas.storage import current_build
+        from botend.tests.test_ptr_mplus_atlas import START
+
+        self.prepare()
+        path = self.db2 / 'run.json'
+        path.write_text(json.dumps(report(events=[event('cast', 123)])), encoding='utf8')
+        import_client(BUILD, self.db2, self.out, [path])
+        old = current_build()
+        old.last_scan_at = START
+        old.save()
+        attempt = PtrAtlasAttempt.objects.create(build=old, report_code='log', fight_id=8,
+                                                 status='unavailable', retry_after=START)
+        sample = PtrAtlasSample.objects.get()
+        dungeon = sample.dungeon
+        projected = dungeon.projection
+        projected['spells']['123'].update(name='旧名', search_alias='曾用名', mechanic='旧机制')
+        projected['units'][0]['first_progress'] = 0.123
+        dungeon.save()
+        new = '13.0.0.80001'
+        for branch, version, status in [('wow', '14.0.0.90000', 'report_generated'),
+                                        ('wowxptr', '13.0.0.80002', 'detected'),
+                                        ('wowxptr', new, 'no_class_change')]:
+            WowWagoBuildEvent.objects.create(branch=branch, from_build=BUILD, to_build=version, status=status)
+        release = JournalRelease.objects.create(build='正式服', status='completed', manifest={})
+        state = JournalState.objects.create(active_release=release)
+        maps = list(client.MAPS.values())
+        with self.settings(BASE_DIR=self.db2.parent), patch(__name__ + '.BUILD', new):
+            from botend.services.ptr_mplus_atlas.follow import directories
+            db2, assets = directories(new)
+            with self.assertRaises(OSError):
+                follow_ptr(offline=True)
+            self.assertEqual(current_build().pk, old.pk)
+            attempt.refresh_from_db()
+            self.assertEqual(attempt.build_id, old.pk)
+
+            def supply(table, locale, **kwargs):
+                key = table if locale == 'zhCN' else table + '.' + locale
+                db2.mkdir(parents=True, exist_ok=True)
+                csv = db2 / (key + '.csv')
+                content = (self.db2 / csv.name).read_text('utf8')
+                if key == 'JournalEncounter':
+                    content += ''.join(f'{100+i},{1322+i},首领,{mid},0,说明,0.3,0.6\n'
+                                       for i, mid in enumerate(maps[:-1]))
+                if key == 'JournalEncounterSection':
+                    content += ''.join(f'{100+i},{100+i},123\n' for i in range(7))
+                csv.write_bytes(content.encode())
+                identity = dict(branch='ptr', build=new, table=table, locale=locale)
+                csv.with_suffix('.csv.manifest.json').write_text(json.dumps(
+                    dict(identity=identity, sha256=client.checksum(csv))), encoding='utf8')
+
+            with patch('botend.services.wow_instance_changes.InstanceSource.rows', side_effect=supply) as load:
+                self.bad = 333
+                with self.assertRaises(CommandError):
+                    follow_ptr()
+                self.assertEqual(current_build().pk, old.pk)
+                self.bad = None
+                self.assertTrue(follow_ptr()['upgraded'])
+                self.assertEqual(load.call_count, len(client.VERIFIED_TABLES))
+            active = current_build()
+            self.assertEqual((active.pk, active.last_scan_at), (new, START))
+            self.assertEqual(active.dungeons.count(), 8)
+            sample_after = PtrAtlasSample.objects.get(pk=sample.pk)
+            self.assertEqual((sample_after.observations, sample_after.evidence), (sample.observations, sample.evidence))
+            view = sample_after.dungeon.projection
+            def measured(view):
+                from copy import deepcopy
+                rows = deepcopy(view['units'])
+                for row in rows:
+                    for spell in row['spells']:
+                        spell.pop('sections', None)
+                return rows
+
+            self.assertEqual(measured(view), projected['units'])
+            for key in ('runs', 'controls'):
+                self.assertEqual(view[key], projected[key])
+            self.assertEqual(view['spells']['123']['assessment']['build'], new)
+            self.assertNotEqual(view['spells']['123']['mechanic'], '旧机制')
+            self.assertEqual(view['spells']['123']['search_alias'], '曾用名 / 旧名')
+            attempt.refresh_from_db()
+            self.assertEqual((attempt.build_id, attempt.status, attempt.retry_after), (new, 'unavailable', START))
+            self.calls.clear()
+            self.assertTrue(follow_ptr()['unchanged'])
+            overlays = {}
+            journal = JournalRelease.objects.create(build='正式服+ptr-' + new, status='completed')
+            for iid in KEYSTONE_IDS:
+                mid = TARGETS[iid][0]
+                key = preview_id(iid)
+                overlays[str(key)] = dict(source_build=new, source_journal_id=iid)
+                inst = JournalInstance.objects.create(release=journal, journal_id=key, kind='dungeon', name='副本')
+                jid = 2913 if mid == 3062 else 100 + maps.index(mid)
+                section = dict(id=1 if jid == 2913 else jid, spell_id=123, title='手册异名', parent=0,
+                               difficulty_ids=[8], descriptions={'8': '说明'}, type=2)
+                JournalEncounter.objects.create(instance=inst, journal_id=jid, name='首领',
+                                               payload=dict(difficulty_ids=[8], sections=[section]))
+            journal.manifest = dict(ptr_overlays=overlays)
+            journal.save()
+            state.active_release = journal
+            state.save()
+            self.assertEqual(follow_ptr(offline=True)['changed'], 8)
+            view = active.dungeons.get(map_id=725).projection
+            self.assertEqual(view['spells']['123']['name'], '技能')
+            self.assertIn('手册异名', view['spells']['123']['search_alias'])
+            self.assertEqual(measured(view), projected['units'])
+            self.assertTrue(follow_ptr()['unchanged'])
+            self.assertFalse(self.calls)
+
+    def test_published_section_fills_db2_placeholders_only(self):
+        from botend.services.ptr_mplus_atlas.storage import combine_journal
+        section = dict(section=2, spell=31, title='第 6 区', body='施放 $s1 点伤害')
+        boss = dict(id=1, sections=[section], spells=[31])
+        data = dict(id=42, journal=[boss], spells={'31': dict(name='第6区', description='施放 $s1 点伤害')})
+        published = dict(section, title='新技能', body='每两秒造成伤害')
+        combine_journal(data, {1: dict(boss, sections=[published])}, {})
+        self.assertEqual(section, published)
+        self.assertEqual(data['spells']['31']['search_alias'], '新技能')
+
     def test_section_names_reject_placeholder_titles(self):
         self.prepare()
         (self.db2 / 'JournalEncounterSection.csv').write_text(

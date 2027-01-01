@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from copy import deepcopy
 from itertools import zip_longest
@@ -16,7 +17,10 @@ from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from botend.models import PtrAtlasAsset, PtrAtlasAttempt, PtrAtlasBuild, PtrAtlasDungeon, PtrAtlasSample, PtrMplusFight, PtrMplusSample
-from botend.services.wow_instance_spell_text import is_section_title, is_translated_chinese
+from botend.journal_models import JournalState
+from botend.services import journal_ptr_season as season
+from botend.services.wow_instance_changes import BUILD
+from botend.services.wow_instance_spell_text import clean, is_section_title, is_translated_chinese
 from botend.services.ptr_mplus_collector import PtrWclClient
 from botend.services.ptr_mplus_selection import sync_timers_from_challenge_mode_csv
 from .client_data import (ALERT_KEYS, JOURNAL_NPC_NAMES, build_sources, canonical, creature_data,
@@ -32,12 +36,18 @@ from .wcl import SampleUnavailable, fetch_report
 PUBLIC_SAMPLE_LIMIT = 5
 MIN_KEYSTONE_LEVEL = 15
 DAILY_FIGHTS = 2 * len(MAPS) * PUBLIC_SAMPLE_LIMIT
-DEFAULT_BUILD = '12.2.0.71601'
 ROLES = ('boss', 'summon', 'enemy', 'unknown')
 
 
+def ptr_builds():
+    # 初版图鉴未记来源字段。明确标为其他产品的记录不得参与展示、迁移或清理。
+    return PtrAtlasBuild.objects.filter(zone_id=ZONE).filter(
+        Q(sources__branch='ptr', sources__product='wowxptr') |
+        (~Q(sources__has_key='branch') & ~Q(sources__has_key='product')))
+
+
 def current_build():
-    return PtrAtlasBuild.objects.filter(zone_id=ZONE, version__startswith='12.2.').defer(
+    return ptr_builds().defer(
         'sources', 'translations').order_by('-released_at', '-version').first()
 
 
@@ -194,11 +204,8 @@ def merge_journal(data, units):
 
 def summarize(dungeon, samples):
     client_data = dungeon.client_data
-    projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors')}
-    projection['bosses'] = deepcopy(client_data['bosses'])
     units, runs, controls = {}, [], []
     progress = defaultdict(list)
-    used_spells = set()
     totals = defaultdict(list)
     for sample in samples:
         run = len(runs)
@@ -228,7 +235,6 @@ def summarize(dungeon, samples):
                 unit['runs'].append(run)
             unit['points'].extend([[*point[:3], run, point[3]] for point in record['points']])
             for sid, source in record['spells'].items():
-                used_spells.add(sid)
                 info = unit['spells'].setdefault(sid, dict(id=int(sid), types=Counter(), evidence=[],
                                                           original=source.get('original', '')))
                 if not info['original'] and source.get('original'):
@@ -254,6 +260,13 @@ def summarize(dungeon, samples):
         ))
     unit_list = sorted(units.values(), key=lambda unit: (unit['first_progress'] is None,
         unit['first_progress'], ROLES.index(unit['role']), unit['id']))
+    return materialize(client_data, unit_list, runs, controls, totals)
+
+
+def materialize(client_data, unit_list, runs, controls, totals=None):
+    projection = {key: client_data[key] for key in ('id', 'name', 'icon', 'floors', 'bosses')}
+    merge_journal(client_data, unit_list)
+    used_spells = {str(spell['id']) for unit in unit_list for spell in unit['spells'] if spell['evidence']}
     for boss in client_data.get('journal', []):
         used_spells.update(map(str, boss['spells']))
     used_spells.update(str(effect['trigger']) for sid in list(used_spells)
@@ -263,13 +276,13 @@ def summarize(dungeon, samples):
         if is_section_title(item.get('name')):
             item['name'] = '' if is_section_title(item.get('original')) else item.get('original', '')
             item.pop('name_source', None)
-    merge_journal(client_data, unit_list)
     for unit in unit_list:
         for spell in unit['spells']:
             if not spell['evidence']:
                 continue
             sid = str(spell['id'])
-            spell['targeting'] = target_counts(merge(totals[unit['id'], sid]))
+            if totals is not None:
+                spell['targeting'] = target_counts(merge(totals[unit['id'], sid]))
             if (spell.get('original') and not is_section_title(spell['original'])
                     and not spells[sid].get('name')):
                 spells[sid].update(name=spell['original'], name_source='wcl')
@@ -348,10 +361,28 @@ def selected_samples(dungeon):
     return chosen
 
 
-def project_dungeon(dungeon):
-    chosen = selected_samples(dungeon)
-    full = dungeon.samples.in_bulk([s.pk for s in chosen])
-    result = summarize(dungeon, (full[s.pk] for s in reversed(chosen)))
+def project_dungeon(dungeon, retained=None):
+    if retained:
+        # 纯资料升级原样复用入选、实测、控制和顺序。只重新关联目标版本的地图、人物与法术。
+        data = dungeon.client_data
+        units = []
+        for old in retained['units']:
+            if old.get('journal'):
+                continue
+            unit = {k: old[k] for k in ('id', 'original', 'runs', 'role', 'alias_ids', 'first_progress', 'points')}
+            label = data['names'].get(str(unit['id']), {})
+            unit.update(name=label.get('name') or unit['original'], name_source=label.get('source', 'wcl'), spells=[])
+            for spell in old['spells']:
+                if spell.get('evidence'):
+                    unit['spells'].append({k: v for k, v in spell.items() if k not in (
+                        'sections', 'description', 'description_original', 'description_source',
+                        'description_from_spell_id', 'description_ambiguous')})
+            units.append(unit)
+        result = materialize(data, units, retained['runs'], retained['controls'])
+    else:
+        chosen = selected_samples(dungeon)
+        full = dungeon.samples.in_bulk([s.pk for s in chosen])
+        result = summarize(dungeon, (full[s.pk] for s in reversed(chosen)))
     restore_section_names(dungeon.build_id, result['spells'], dungeon.client_data['spells'])
     localize(result, dungeon.build.translations)
     if dungeon.projection != result:
@@ -373,24 +404,27 @@ def supplement_projection(data, projection, translations=None):
     projection['spells'].update(new)
 
 
-def refresh_journal(version=None, db2=None, assets=None):
-    """读取当前 PTR 手册和已存目录，绝不调用日志采集或重新选样。"""
-    from botend.journal_models import JournalState
-    from botend.services.journal_ptr_season import KEYSTONE_IDS, TARGETS, preview_id
-
-    build = current_build()
-    if not build or (version and version != build.version):
-        raise ValueError('当前图鉴构建不符')
-    state = JournalState.objects.select_related('active_release').get(pk='wow-zhCN')
-    release = state.active_release
-    if not release:
-        raise ValueError('未发布冒险手册')
+def published_journal(version):
+    state = JournalState.objects.select_related('active_release').filter(pk='wow-zhCN').first()
+    release = state and state.active_release
+    if not release or release.status != 'completed':
+        return None
     overlays = release.manifest.get('ptr_overlays', {})
+    for iid in season.KEYSTONE_IDS:
+        row = overlays.get(str(season.preview_id(iid)), {})
+        if (row.get('source_build') != version or row.get('source_journal_id', iid) != iid
+                or row.get('branch', 'ptr') != 'ptr' or row.get('product', 'wowxptr') != 'wowxptr'):
+            return None
+    return release
+
+
+def journal_catalog(release, version):
+    overlays = release.manifest['ptr_overlays']
     catalog = {}
-    for iid in sorted(KEYSTONE_IDS):
-        key = preview_id(iid)
-        mid = TARGETS[iid][0]
-        if overlays.get(str(key), {}).get('source_build') != build.version:
+    for iid in sorted(season.KEYSTONE_IDS):
+        key = season.preview_id(iid)
+        mid = season.TARGETS[iid][0]
+        if overlays.get(str(key), {}).get('source_build') != version:
             raise ValueError(f'{mid} 手册与图鉴构建不一致')
         bosses = catalog[mid] = {}
         for entry in release.instances.get(journal_id=key).encounters.all():
@@ -400,7 +434,62 @@ def refresh_journal(version=None, db2=None, assets=None):
             sections = skill_sections([dict(row, text=row['descriptions'].get('8', ''))
                                        for row in payload['sections'] if 8 in row['difficulty_ids']])
             boss = bosses[entry.journal_id] = dict(id=entry.journal_id, sections=sections)
-            include_links(boss, build.version)
+            include_links(boss, version)
+    return catalog
+
+
+def usable_text(text):
+    return (is_translated_chinese(text) and not re.fullmatch(r'第\s*\d+\s*区', text)
+            and '$' not in text and '|H' not in text)
+
+
+def add_alias(item, alias):
+    names = (item.get('search_alias') or '').split(' / ') if item.get('search_alias') else []
+    if (alias and alias != item.get('name') and alias not in names and not is_section_title(alias)
+            and not re.fullmatch(r'第\s*\d+\s*区|\[PH\]', alias, re.I) and '$' not in alias):
+        item['search_alias'] = ' / '.join([*names, alias])
+
+
+def combine_journal(data, bosses, translations):
+    """同版手册只补差异名和缺项，保留 DB2 中仅法术正文引用的链接及施法者信息。"""
+    if not bosses or set(bosses) != {b['id'] for b in data['journal']}:
+        raise ValueError(f"{data['id']} 手册遭遇不匹配")
+    for boss in data['journal']:
+        sections = boss.setdefault('sections', [])
+        existing = {(s['section'], s['spell'], bool(s.get('linked'))): s for s in sections}
+        extra = bosses[boss['id']]
+        for s in extra['sections']:
+            key = s['section'], s['spell'], bool(s.get('linked'))
+            current = existing.get(key)
+            if current is None:
+                current = existing[key] = dict(s)
+                sections.append(current)
+            if s.get('linked'):
+                continue
+            item = data['spells'].setdefault(str(s['spell']), {}) if s['spell'] else {}
+            # 有效同版译文保留优先权。缺失时从同一直接章节补足，不拿职责/关联说明代替正文。
+            for field, key in (('name', 'title'), ('description', 'body')):
+                raw = clean(item.get(field))
+                value = translations.get(raw, raw)
+                text = clean(s[key])
+                if not usable_text(text):
+                    continue
+                if field == 'name' and text != value:
+                    add_alias(item, text)
+                if not usable_text(value) or item.get(field + '_source') == 'related':
+                    current[key] = text
+        boss['spells'] = sorted(set(boss['spells']) | set(extra['spells']))
+
+
+def refresh_journal(version=None, db2=None, assets=None):
+    """读取当前 PTR 手册和已存目录，绝不调用日志采集或重新选样。"""
+    build = current_build()
+    if not build or (version and version != build.version):
+        raise ValueError('当前图鉴构建不符')
+    release = published_journal(build.version)
+    if not release:
+        raise ValueError('无同版已发布 PTR 手册')
+    catalog = journal_catalog(release, build.version)
     images, metadata = {}, {}
     if db2:
         sources = build_sources(build.version, db2, assets)
@@ -414,28 +503,30 @@ def refresh_journal(version=None, db2=None, assets=None):
     with transaction.atomic():
         active = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
         if (current_build().pk != active.pk or active.sources != build.sources or
-                JournalState.objects.select_for_update().get(pk=state.pk).active_release_id != release.pk):
+                JournalState.objects.select_for_update().get(pk='wow-zhCN').active_release_id != release.pk):
             raise ValueError('构建或手册已切换')
-        for dungeon in active.dungeons.select_for_update().order_by('map_id'):
+        for dungeon in active.dungeons.select_for_update().order_by():
             data = dungeon.client_data
             mid = dungeon.map_id
             before = deepcopy((data, dungeon.projection))
-            if not catalog[mid] or set(catalog[mid]) != {boss['id'] for boss in data['journal']}:
-                raise ValueError(f'{mid} 手册遭遇不匹配')
-            for boss in data['journal']:
-                extra = catalog[mid][boss['id']]
-                if not set(boss['spells']).issubset(extra['spells']):
-                    raise ValueError(f'{mid} 手册缺少原有技能')
-                boss.update(extra)
+            for boss in catalog[mid].values():
                 for sid in boss['spells']:
                     if sid in metadata and not data['spells'].get(str(sid)):
-                        data['spells'][str(sid)] = metadata[sid]
+                        data['spells'][str(sid)] = deepcopy(metadata[sid])
+            combine_journal(data, catalog[mid], active.translations)
+            for sid, item in dungeon.projection['spells'].items():
+                alias = data['spells'].get(sid, {}).get('search_alias')
+                if alias:
+                    item['search_alias'] = alias
             supplement_projection(data, dungeon.projection, active.translations)
             changed = before != (data, dungeon.projection)
             if changed:
                 dungeon.save(update_fields=['client_data', 'projection'])
             result[mid] = dict(changed=changed, encounters=len(data['journal']),
                                spells=sum(len(b['spells']) for b in data['journal']))
+        if active.sources.get('journal_release') != release.pk:
+            active.sources['journal_release'] = release.pk
+            active.save(update_fields=['sources', 'updated_at'])
         if result.keys() != catalog.keys():
             raise ValueError('轮换地图不完整')
         PtrAtlasAsset.objects.bulk_create(list(asset_rows(images)), ignore_conflicts=True)
@@ -538,15 +629,22 @@ def carry_samples(dungeon, previous):
             other.save(update_fields=['evidence', 'observations'])
 
 
-def import_client(version, db2, assets, paths):
-    if not version.startswith('12.2.'):
-        raise ValueError('只接受 12.2 PTR')
+def import_client(version, db2, assets, paths, *, follow=False):
+    if not BUILD.fullmatch(version):
+        raise ValueError('需要完整 PTR 构建号')
     sources = build_sources(version, db2, assets)
     images = {}
     maps = map_data(db2, assets, images)
+    release = published_journal(version)
+    catalog = journal_catalog(release, version) if release else {}
+    if release:
+        sources['journal_release'] = release.pk
+    if follow and (set(maps) != set(MAPS.values()) or any(not d['journal'] or not any(
+            f['image'] for f in d['floors']) for d in maps.values())):
+        raise ValueError('轮换地图、底图或遭遇不完整')
     imported, summary = cached_runs(paths, maps)
     # 编译每个构建一次，避免为各副本反复扫描完整客户端法术表。
-    scope = PtrAtlasBuild.objects.filter(zone_id=ZONE, version__startswith='12.2.')
+    scope = ptr_builds()
     old_dungeons = PtrAtlasDungeon.objects.filter(build__in=scope)
     observations = defaultdict(list)
     for row in PtrAtlasSample.objects.filter(dungeon__in=old_dungeons).values_list(
@@ -559,30 +657,48 @@ def import_client(version, db2, assets, paths):
     for mid, values in enemy_forces(assets, observed).items():
         maps[mid].update(values)
     combined = {'journal': [boss for data in maps.values() for boss in data['journal']]}
+    if catalog:
+        combined['journal'].extend({'spells': b['spells']} for bosses in catalog.values() for b in bosses.values())
     enrich(combined, (record for collection in observations.values() for record in collection),
            db2, assets, version, images)
     official_text(version, combined['spells'])
     with transaction.atomic():
         old_builds = sorted(scope.select_for_update().defer('sources'), key=lambda b: (b.released_at, b.pk))
+        if release and JournalState.objects.select_for_update().get(pk='wow-zhCN').active_release_id != release.pk:
+            raise ValueError('手册已变化，请重试')
+        if follow:
+            from .follow import latest
+            if latest() != version or any(b.pk == version for b in old_builds):
+                raise ValueError('构建已变化，请重试')
         if any(tuple(map(int, b.pk.split('.'))) > tuple(map(int, version.split('.'))) for b in old_builds):
             raise ValueError('禁止回滚当前怪物库')
-        build, _ = PtrAtlasBuild.objects.select_for_update().get_or_create(
+        build, created = PtrAtlasBuild.objects.select_for_update().get_or_create(
             version=version, defaults=dict(zone_id=ZONE, released_at=parse_datetime(sources['released_at'])),
         )
-        if build.zone_id != ZONE:
-            raise ValueError('当前构建不属于 12.2 大秘境')
+        if not created and not any(b.pk == version for b in old_builds):
+            raise ValueError('当前构建不属于 PTR 图鉴')
         if old_dungeons.exclude(map_id__in=maps).exists():
             raise ValueError('缺少已有副本，取消迁移')
         for old_build in old_builds:
             build.translations.update(old_build.translations)
-        build.save(update_fields=['translations'])
+        if created and old_builds:
+            build.last_scan_at = old_builds[-1].last_scan_at
+        build.save(update_fields=['translations', 'last_scan_at'])
+        retained = {}
         for map_id, data in maps.items():
             npc_ids, spell_ids = lookup_ids(observations[map_id])
             spell_ids.update(sid for boss in data['journal'] for sid in boss['spells'])
+            if catalog:
+                spell_ids.update(sid for boss in catalog[map_id].values() for sid in boss['spells'])
             spell_ids.update(effect['trigger'] for sid in list(spell_ids)
                              for effect in combined['spells'].get(str(sid), {}).get('effects', [])
                              if effect.get('trigger'))
-            old = old_dungeons.filter(map_id=map_id, build=build).first()
+            prior = old_dungeons.filter(map_id=map_id, build=old_builds[-1]).first() if old_builds else None
+            old = prior if prior and prior.build_id == version else None
+            if follow and prior and prior.projection:
+                if prior.client_data['bounds'] != data['bounds'] and prior.samples.exists():
+                    raise ValueError(f'副本 {map_id} 楼层坐标变化，保留原图鉴')
+                retained[map_id] = prior.projection
             if old and old.client_data['bounds'] != data['bounds'] and old.samples.exists():
                 raise ValueError(f'构建 {version} 的副本 {map_id} 楼层边界已变化，请使用正确的数据源')
             # 部分图像暂缺时继续提供同构建已发布的图像。
@@ -599,19 +715,29 @@ def import_client(version, db2, assets, paths):
                 str(i): portraits[str(i)] for i in local_ids if str(i) in portraits}
             data['names'] = previous.get('names', {}) | {str(i): combined['names'][str(i)]
                                                        for i in npc_ids if str(i) in combined['names']}
-            data['spells'] = previous.get('spells', {}) | {str(i): combined['spells'][str(i)]
+            data['spells'] = previous.get('spells', {}) | {str(i): deepcopy(combined['spells'][str(i)])
                                                          for i in spell_ids if str(i) in combined['spells']}
             for key, fields in data.pop('section_text', {}).items():
                 spell = data['spells'].setdefault(key, {})
                 for field, text in fields.items():
-                    if not is_translated_chinese(spell.get(field)) or spell.get(field + '_source') == 'related':
+                    raw = clean(spell.get(field))
+                    if (not usable_text(build.translations.get(raw, raw))
+                            or spell.get(field + '_source') == 'related'):
                         if field == 'description':
                             spell.pop('description_from_spell_id', None)
                         spell[field] = text
                         spell[field + '_source'] = 'client'
+            if catalog:
+                combine_journal(data, catalog[map_id], build.translations)
             for key, spell in data['spells'].items():
-                if alias := previous.get('spells', {}).get(key, {}).get('search_alias'):
-                    spell['search_alias'] = alias
+                if prior:
+                    prior_spell = prior.projection.get('spells', {}).get(key, {})
+                    prior_data = prior.client_data.get('spells', {}).get(key, {})
+                    aliases = prior_spell.get('search_alias') or prior_data.get('search_alias') or ''
+                    for alias in aliases.split(' / '):
+                        add_alias(spell, alias)
+                    if not old:
+                        add_alias(spell, prior_spell.get('name') or prior_data.get('name'))
                 if not spell.get('icon'):
                     prior_icon = previous.get('spells', {}).get(key, {}).get('icon')
                     if prior_icon:
@@ -624,13 +750,14 @@ def import_client(version, db2, assets, paths):
             for evidence, record in imported[map_id]:
                 if store_sample(dungeon, evidence, record):
                     summary['inserted'] += 1
-        summary['backfilled'] = backfill(build, known_teams())
+        summary['backfilled'] = 0 if follow else backfill(build, known_teams())
         for dungeon in build.dungeons.all():
-            project_dungeon(dungeon)
+            project_dungeon(dungeon, retained.get(dungeon.map_id))
+        PtrAtlasAttempt.objects.filter(build__in=old_builds).exclude(build=build).update(build=build)
         scope.filter(pk__in=[b.pk for b in old_builds]).exclude(pk=build.pk).delete()
         PtrAtlasAsset.objects.bulk_create(list(asset_rows(images)), ignore_conflicts=True)
         timers_csv = assets / 'MapChallengeMode.csv'
-        if timers_csv.is_file():
+        if not follow and timers_csv.is_file():
             summary['timers_changed'] = sync_timers_from_challenge_mode_csv(timers_csv)
         if build.sources != sources:
             build.sources = sources
@@ -671,7 +798,7 @@ def claim_candidate(build, candidate, now):
 
 def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS, daily=False):
     build = current_build()
-    if not build or (version and not version.startswith('12.2.')):
+    if not build:
         return {'reason': '未初始化', 'attempted': 0, 'inserted': 0}
     if daily:
         now = timezone.now()
@@ -760,19 +887,23 @@ def discover(build, teams, client, max_fights):
         if status == 'deferred':
             break
     if summary['inserted']:
+        from .follow import directories
         media_root = getattr(settings, 'MEDIA_ROOT', '')
         source_root = Path(media_root) if media_root else Path(settings.BASE_DIR) / '.cache'
         staged = source_root / 'ptr-mplus-atlas' / 'source' / build.version
-        if (staged / 'assets' / 'builds.json').is_file():
+        db2, assets = directories(build.version)
+        if not (db2 / 'Spell.csv.manifest.json').exists():
+            db2, assets = staged / 'db2', staged / 'assets'
+        if (assets / 'builds.json').is_file():
             try:
-                import_client(build.version, staged / 'db2', staged / 'assets', ())
+                import_client(build.version, db2, assets, ())
             except (OSError, ValueError, KeyError, TypeError):
                 summary['client_refresh_failed'] += 1
     return dict(summary, build=build.version)
 
 
 def supplement_control(report_fights, *, version=None, client=None):
-    build = current_build() if not version or version.startswith('12.2.') else None
+    build = current_build()
     if not build:
         return {'未初始化': True}
     results = {}

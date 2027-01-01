@@ -16,7 +16,7 @@ from botend.services.download_checkpoint import atomic_bytes, atomic_json, read_
 from botend.services.download_retention import download_lock
 from botend.services.journal_source import http_session
 from botend.services.ptr_mplus_atlas import client_data as client
-from botend.services.ptr_mplus_atlas.storage import lookup_ids
+from botend.services.ptr_mplus_atlas.storage import lookup_ids, ptr_builds
 from botend.services.ptr_mplus_atlas.portraits import prepare_portraits
 
 TABLES = (*client.SUPPLEMENTAL_TABLES, 'Creature', 'SpellInterrupts')
@@ -145,7 +145,7 @@ class Assets:
             raise ValueError('八座副本底图不完整')
         # 只借用同赛季日志的法术编号选图。描述、难度、文件号全部取目标构建。
         observations = PtrAtlasSample.objects.filter(
-            dungeon__build__zone_id=client.ZONE, dungeon__build__version__startswith='12.2.',
+            dungeon__build__in=ptr_builds(),
             dungeon__map_id__in=maps).values_list('observations', flat=True).iterator(chunk_size=20)
         npcs, ids = lookup_ids(observations)
         ids.update(sid for dungeon in maps.values() for boss in dungeon['journal'] for sid in boss['spells'])
@@ -179,8 +179,8 @@ class Command(BaseCommand):
         mode.add_argument('--apply', action='store_true')
 
     def handle(self, build, db2, out, apply, **options):
-        if not re.fullmatch(r'12\.2\.\d{1,3}\.\d{4,8}', build):
-            raise CommandError('需要完整的 12.2 PTR 构建号')
+        if not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build):
+            raise CommandError('需要完整的 PTR 构建号')
         try:
             verified = client.verified_sources(build, db2)
             if not apply:

@@ -7,7 +7,7 @@ from pathlib import Path
 from django.core.management.base import BaseCommand, CommandError
 
 from botend.services.ptr_mplus_atlas.storage import (
-    DEFAULT_BUILD, auto_control, current_build, import_client, refresh_discovered, refresh_journal, refresh_targeting, supplement_control,
+    auto_control, current_build, import_client, refresh_discovered, refresh_journal, refresh_targeting, supplement_control,
 )
 
 
@@ -15,11 +15,13 @@ class Command(BaseCommand):
     help = __doc__
 
     def add_arguments(self, parser):
-        parser.add_argument('--build', help=f'客户端构建，例如 {DEFAULT_BUILD}')
+        parser.add_argument('--build', help='完整的 PTR 构建号，手动导入默认读取 DB2 来源清单')
         parser.add_argument('--db2', type=Path, help='同构建副本挖掘 DB2 导出目录')
         parser.add_argument('--assets', type=Path, help='同构建补充 DB2 与 CASC 导出目录')
         parser.add_argument('--replay', type=Path, help='Zone 64 公开报告事件缓存目录')
         actions = parser.add_mutually_exclusive_group()
+        actions.add_argument('--follow', action='store_true', help='跟进已完成的 wowxptr 资料，不采集日志')
+        parser.add_argument('--offline', action='store_true', help='跟进时仅使用本地已校验的来源')
         actions.add_argument('--refresh-journal', action='store_true', help='仅按同版手册补齐当前目录，可带同源 DB2 和素材')
         actions.add_argument('--fetch', type=int, metavar='场次', help='按已发现的报告补采，最多 20 场')
 
@@ -32,12 +34,24 @@ class Command(BaseCommand):
 
     def handle(self, **options):
         build, db2, assets, replay, fetch = (options[k] for k in ('build', 'db2', 'assets', 'replay', 'fetch'))
-        if build and not re.fullmatch(r'12\.2\.\d{1,3}\.\d{4,8}', build):
-            raise CommandError('请输入 12.2 PTR 的完整客户端构建号')
+        if build and not re.fullmatch(r'\d+\.\d+\.\d+\.\d+', build):
+            raise CommandError('请输入 PTR 的完整客户端构建号')
         controls = [re.fullmatch(r'([A-Za-z0-9]{16})-([1-9][0-9]{0,7})', key) for key in options['control']]
         if len(controls) > 6 or not all(controls):
             raise CommandError('--control 接受报告代码-场次编号，每次最多 6 场')
         action = options['refresh_targeting'] or fetch is not None or controls or options['refresh_all'] or options['translate'] or options['backfill']
+        if options['follow']:
+            from botend.services.ptr_mplus_atlas.follow import follow_ptr
+            if action or replay or db2 or assets or build:
+                raise CommandError('--follow 仅可搭配 --offline')
+            try:
+                result = follow_ptr(offline=options['offline'])
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise CommandError(f'资料跟进失败：{error}') from error
+            self.stdout.write(json.dumps(result, ensure_ascii=False))
+            return
+        if options['offline']:
+            raise CommandError('--offline 仅用于 --follow')
         if options['refresh_journal']:
             if action or replay or bool(db2) != bool(assets):
                 raise CommandError('补手册须独立执行，--db2 和 --assets 须成对指定')
@@ -56,7 +70,7 @@ class Command(BaseCommand):
         result = {}
         try:
             if db2:
-                build = build or DEFAULT_BUILD
+                build = build or json.loads((db2 / 'Spell.csv.manifest.json').read_bytes())['identity']['build']
                 result['导入'] = import_client(build, db2, assets, sorted(replay.glob('*.json')) if replay else ())
             if options['refresh_all']:
                 result['增量'] = refresh_discovered(version=build)
