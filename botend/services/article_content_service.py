@@ -18,6 +18,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 
 from botend.constants.wow import CLASS_SPEC_MAP
 from botend.services.wowhead_bbcode_renderer import (
+    repair_nested_rows,
     ENTITY_TAGS,
     INLINE_BBCODE,
     WOWHEAD_CLOSING_TAG,
@@ -2103,6 +2104,7 @@ def _normalize_wowhead_tables(root, base_url, stats):
     for table in root.find_all("table"):
         if any(_skip_html_translation(parent) for parent in (table, *table.parents)):
             continue
+        repair_nested_rows(table)
         rows = [row for row in table.find_all("tr") if row.find_parent("table") is table]
         if not rows:
             continue

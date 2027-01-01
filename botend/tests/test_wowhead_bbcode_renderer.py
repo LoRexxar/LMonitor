@@ -1,3 +1,6 @@
+from types import SimpleNamespace
+from unittest.mock import patch
+
 from bs4 import BeautifulSoup
 from django.test import SimpleTestCase
 
@@ -10,6 +13,75 @@ from botend.services.wowhead_bbcode_renderer import extract_wowhead_print_html_c
 
 
 class WowheadBBCodeRendererTests(SimpleTestCase):
+    def test_extra_row_openers_preserve_cells_before_heading_promotion(self):
+        markup = ("[table][tr][td]级别[/td][tr][td]物品[/td][/tr]"
+                  "[tr][td]1[/td][tr][td][item=42][/td][/tr]"
+                  "[tr][td]2[/td][tr][td][/td][/tr][/table]")
+        html = render_wowhead_bbcode(markup)
+        self.assertNotIn("<tr><td>级别</td><tr>", html)
+        table = BeautifulSoup(normalize_wowhead_html_fragment(html), "html.parser").table
+        self.assertEqual([c.text for c in table.select("thead th")], ["级别", "物品"])
+        self.assertEqual(len(table.select("tbody td")), 4)
+        self.assertEqual(table.select_one("tbody a")["data-wh-id"], "42")
+        self.assertEqual(table.select("tbody td")[-1].text, "")
+
+    def test_saved_and_fallback_nested_tables_repair_without_rewriting_article(self):
+        from botend.services import article_presentation as service
+
+        old = ('<table><thead><tr><th>甲</th><tr><td>乙</td><tr><td>丙</td></tr>'
+               '<tr><td>1</td><tr><td> </td><tr><td><a href="/x">A &amp; B</a></td>'
+               '</tr></tr></tr></tr></tr></table>')
+        doc = {key: [{"type": "html", "html": old}] for key in ("content_blocks", "content_blocks_cn")}
+        article = SimpleNamespace(source="wowhead", finalized_document=doc)
+        ready = service.read_presentation(article)
+        for blocks in ready.values():
+            table = BeautifulSoup(blocks[0]["html"], "html.parser").table
+            self.assertEqual([c.text for c in table.select("thead th")], ["甲", "乙", "丙"])
+            self.assertEqual([c.text for c in table.select("tbody td")], ["1", " ", "A & B"])
+            self.assertEqual(table.a["href"], "/x")
+        self.assertEqual(doc["content_blocks"][0]["html"], old)
+        article.finalized_document = None
+        with patch.object(service, "_BODY_FIELDS", ()), patch.object(service, "_base_body", return_value=doc):
+            self.assertEqual(service.read_presentation(article), ready)
+        article.finalized_document = ready
+        with patch("botend.services.wowhead_bbcode_renderer.BeautifulSoup", side_effect=AssertionError):
+            self.assertIs(service.read_presentation(article), ready)
+
+    def test_table_tokens_take_precedence_over_parentheses(self):
+        markup = ("[table][tr][td](3) X[/td][td][详情](/news/42)[/td][/tr][/table](备注)"
+                  "[item=42](奖励)[b]说明[/b](附注)")
+        soup = BeautifulSoup(render_wowhead_bbcode(markup), "html.parser")
+        self.assertEqual([c.text for c in soup.select("td")], ["(3) X", "详情"])
+        self.assertEqual(soup.td.find_next_sibling().a["href"], "https://www.wowhead.com/news/42")
+        self.assertEqual(len(soup.select("a")), 2)
+        self.assertIn("(备注)", soup.text)
+        self.assertIn("(奖励)说明(附注)", soup.text)
+
+    def test_restore_only_correlated_direct_cell_links(self):
+        from botend.services.wowhead_bbcode_renderer import repair_wowhead_table_html
+
+        bad = '<a href="https://www.wowhead.com/forever/news/3">td</a>'
+        html = ('<table><tr><td>' + bad + '</td>' + bad + ' X <strong>Y</strong>[/td]'
+                '<a href="https://www.wowhead.com/news/and">td</a>[/td]</tr></table>')
+        fixed = repair_wowhead_table_html(html)
+        soup = BeautifulSoup(fixed, "html.parser")
+        self.assertEqual([x.text for x in soup.select("tr > td")], ["td", "(3) X Y", "(and)"])
+        self.assertEqual(len(soup.select("a")), 1)
+        self.assertEqual(repair_wowhead_table_html(fixed), fixed)
+        for value in (html.replace("[/td]", ""), html.replace("www.wowhead.com", "example.org")):
+            self.assertEqual(repair_wowhead_table_html(value), value)
+
+    def test_skip_valid_nested_spanning_or_ambiguous_rows(self):
+        from botend.services.wowhead_bbcode_renderer import repair_wowhead_table_html
+
+        for rows in ("<tr><td><table><tr><td>A</td></tr></table></td></tr>",
+                     "<tr><td>A</td><tr><td>B</td></tr></tr>",
+                     "<tr><td>A</td><tr><td>B</td></tr><tr><td>C</td></tr></tr>",
+                     '<tr><td colspan="2">A</td><tr><td>B</td></tr>'
+                     '<tr><td>C</td><tr><td>D</td></tr></tr></tr>'):
+            html = "<table>" + rows + "</table>"
+            self.assertEqual(repair_wowhead_table_html(html), html)
+
     def test_renders_currency_entities_and_tweet_without_wrapper_noise(self):
         markup = ('[/div][/toggler][/li][div][p]Cost: [money=400000], [money=123456], [money=0].[/p]'
                   '[zone=1377] [decor=16036 card] [bluetweet id=2124387242693349501]'

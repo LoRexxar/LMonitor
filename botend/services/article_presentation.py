@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from botend.models import WowArticle, WowArticlePresentation
 from botend.services.article_content_service import loads_blocks
+from botend.services.wowhead_bbcode_renderer import repair_wowhead_table_html
 from botend.services.content_image_display import display_article_blocks, display_image_html
 from botend.services.wow_news_glossary_service import resolve_article_game_version
 
@@ -92,12 +93,27 @@ def article_presentation_rows(articles):
 
 
 def read_presentation(article):
-    if article.finalized_document is not None:
-        return article.finalized_document
-    # 历史件和正文刚更新的文章继续可读。这里沿用本地资源安全投影，不进入游戏数据词表。
-    for field in _BODY_FIELDS:
-        setattr(article, field, getattr(article, f'fallback_{field}'))
-    return _base_body(article)
+    body = article.finalized_document
+    if body is None:
+        # 历史件和正文刚更新的文章继续可读，不进入游戏数据词表。
+        for field in _BODY_FIELDS:
+            setattr(article, field, getattr(article, f'fallback_{field}'))
+        body = _base_body(article)
+    if article.source != 'wowhead':
+        return body
+    for key in ('content_blocks', 'content_blocks_cn'):
+        blocks = body.get(key) or []
+        for index, block in enumerate(blocks):
+            if not isinstance(block, dict) or block.get('type') != 'html':
+                continue
+            value = block.get('html')
+            if isinstance(value, str):
+                repaired = repair_wowhead_table_html(value)
+                if repaired != value:
+                    if body[key] is blocks:
+                        body = {**body, key: list(blocks)}
+                    body[key][index] = {**block, 'html': repaired}
+    return body
 
 
 def materialize_presentation(article_id, *, using='default', historical=False):

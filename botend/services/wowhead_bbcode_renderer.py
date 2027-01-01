@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 
 
 _MAX_MARKUP_LENGTH = 2_000_000
@@ -242,7 +242,111 @@ def render_wowhead_bbcode(
         "screenshot_extensions": screenshot_extensions or {},
         "videos": videos or {},
     }
-    return _render_children(root, context, [], block_end=True)
+    return repair_wowhead_table_html(_render_children(root, context, [], block_end=True))
+
+
+def repair_wowhead_table_html(value):
+    """旧成品与新渲染共用。只解析出现单元格后直接另起行的异常片段。"""
+    if not re.search(r"</t[dh]>\s*<tr\b|\[/t[dh]\]", value, re.I):
+        return value
+    soup = BeautifulSoup(value, "html.parser")
+    changed = _restore_cell_links(soup)
+    for table in soup.find_all("table"):
+        if repair_nested_rows(table):
+            changed = True
+    return str(soup) if changed else value
+
+
+def _restore_cell_links(soup):
+    """旧文中 [td](选项) 被误转为链接。须同时存在行直属伪链接和对应残留闭标签。"""
+    changed = False
+    for link in soup.select("table tr > a[href]"):
+        name = link.string
+        if name not in ("td", "th") or set(link.attrs) != {"href"}:
+            continue
+        match = re.fullmatch(r"https://www\.wowhead\.com/(?:[\w-]+/)*news/([a-zA-Z0-9_-]+)", link["href"])
+        if not match:
+            continue
+        end = f"[/{name}]"
+        siblings = []
+        for node in link.next_siblings:
+            if isinstance(node, Tag):
+                if node.name not in ("a", "br", "span", "strong", "em", "i", "b"):
+                    break
+            elif str(node).rstrip().endswith(end):
+                text, space = str(node).rsplit(end, 1)
+                cell = Tag(name=str(name))
+                link.replace_with(cell)
+                cell.append(f"({match[1]})")
+                for child in siblings:
+                    cell.append(child.extract())
+                cell.append(text)
+                node.replace_with(space)
+                changed = True
+                break
+            siblings.append(node)
+    return changed
+
+
+def repair_nested_rows(table):
+    """每格误开一行、每行只闭合一次时，叶行结束当前行，其兄弟开始下一行。"""
+    def children(node):
+        return [child for child in node.contents if isinstance(child, Tag) or str(child).strip()]
+
+    roots = children(table)
+    if len(roots) != 1 or table.find_parent("table") or table.find("table"):
+        return False
+    head = roots[0] if roots[0].name == "thead" else None
+    if head:
+        roots = children(head)
+    if len(roots) != 1 or roots[0].name != "tr" or not roots[0].find("tr", recursive=False):
+        return False
+
+    # 只接受单一链条。分叉时第一个子行必须是叶子，第二个是下一行的起点。
+    rows = []
+    row = roots[0]
+    while row is not None:
+        cells = []
+        following = None
+        while True:
+            parts = children(row)
+            if (row.attrs or not 1 <= len(parts) <= 3 or parts[0].name not in ("td", "th")
+                    or any(part.name != "tr" for part in parts[1:])):
+                return False
+            cell = parts[0]
+            if (cell.has_attr("rowspan") or cell.has_attr("colspan") or cell.find("tr")
+                    or (cell.name == "th" and (rows or cells))):
+                return False
+            cells.append(cell)
+            if len(parts) == 1:
+                break
+            if following is not None:
+                return False
+            if len(parts) == 3:
+                following = parts[2]
+            row = parts[1]
+        if len(cells) < 2 or (rows and len(cells) != len(rows[0])):
+            return False
+        rows.append(cells)
+        row = following
+    if len(rows) < 2:
+        return False
+
+    # 旧归一化曾把整棵树移入表头。只移原节点，保留空格、空单元及链接属性。
+    roots[0].extract()
+    body = Tag(name="tbody") if head else table
+    if head:
+        table.append(body)
+    for index, cells in enumerate(rows):
+        row = Tag(name="tr")
+        header = not index and (head or cells[0].name == "th")
+        (head if head and not index else body).append(row)
+        for cell in cells:
+            if header:
+                cell.name = "th"
+                cell["scope"] = "col"
+            row.append(cell.extract())
+    return True
 
 
 def _render_children(node, context, ancestors, *, block_end):
@@ -592,6 +696,13 @@ _MARKDOWN_LINK_RE = re.compile(r"(?<!\\)\[([^\]\r\n]{1,2048})\]\(([^)\r\n]{1,409
 def _normalize_markdown_links(value: str, base_url: str) -> str:
     """Convert safe Markdown links to BBCode before token parsing."""
     def replace(match):
+        # 表格结构、闭标签和带编号的实体优先于紧随其后的括号。
+        label = match.group(1).strip().lower()
+        tag = re.split(r"[\s=]", label.lstrip("/"), 1)[0]
+        if (tag in {"table", "thead", "tbody", "tfoot", "tr", "td", "th"}
+                or (tag in _KNOWN_TAGS and label.startswith("/"))
+                or (tag in ENTITY_TAGS and "=" in label)):
+            return match.group(0)
         safe_url = _safe_url(match.group(2).strip(), base_url)
         if not safe_url:
             return match.group(1)
