@@ -485,6 +485,11 @@
             events.some(e => e.result === filter || (e.kind === filter && e.result !== 'immune')));
     }
 
+    const playerNames = new Map(actions.map(a => [a.id, a.name]));
+    function playerAbility(id, original) {
+        return (playerNames.get(Number(id)) || meta(id).name || original || '技能') + ' #' + id;
+    }
+
     function controlText(e) {
         return cc[e.kind] + ' · ' + outcomes[e.result] + ' × ' + e.count;
     }
@@ -539,6 +544,15 @@
         details.append(node('summary', '', unit.name + ' · 受控记录（' + events.reduce((n, e) => n + e.count, 0) + '）'));
         const sampled = state.mode === 'catalog' ? unit.runs.filter(i => data.runs[i].control_sampled).length : Number(!!state.review?.control_sampled);
         details.append(node('p', '', '已补证 ' + sampled + ' 场。未观察到时结论未知。单次免疫不代表常驻免疫，施放不证明位移，光环落地不证明中断读条。'));
+        const bySpell = new Map();
+        for (const e of events) {
+            if (!bySpell.has(e.spell)) bySpell.set(e.spell, {applied: 0, immune: 0, attempted: 0});
+            bySpell.get(e.spell)[e.result] += e.count;
+        }
+        for (const [id, stats] of bySpell) {
+            const counts = ['applied', 'immune', 'attempted'].filter(k => stats[k]).map(k => outcomes[k] + ' ' + stats[k]);
+            details.append(node('p', '', playerAbility(id) + ' · ' + counts.join(' · ')));
+        }
         for (const e of events) {
             const run = data.runs[e.run ?? state.run];
             const line = node('div', 'atlas-evidence-record');
@@ -548,6 +562,182 @@
         }
         return details;
     }
+
+    // 目录只比较同一怪物的逐场首例。单波另核实例与毫秒，不把总次数当成逐次配对。
+    function firstPattern(unit, spell, catalog) {
+        if (!catalog && (unit.instances !== 1 || state.wave === 'outside')) return;
+        const name = meta(spell.id).name;
+        if (!name || unit.alias_ids?.length || !spell.types.cast || !spell.evidence?.length || spell.types.summon) return;
+        const peers = unit.spells.filter(s => s.id !== spell.id && s.evidence?.length && meta(s.id).name === name);
+        const starts = peers.filter(s => s.types.begincast || s.types.summon);
+        if (starts.length !== 1) return;
+        const other = starts[0];
+        const summon = !!other.types.summon;
+        const hits = [...peers, spell].filter(s => s.types.damage);
+        if (!summon && hits.length !== 1) return;
+        const hit = summon ? null : hits[0];
+        const records = [spell, other, hit].filter(Boolean).map(s => new Map(s.evidence.map(e => [e.run, e])));
+        const scopes = new Set(records.flatMap(m => [...m.keys()]));
+        if (catalog && scopes.size < 3) return;
+        const time = (e, key) => catalog ? e?.first?.[key] : e?.examples?.[key]?.[0] / 1000;
+        const pairs = [];
+        const delays = [];
+        let completed = 0;
+        for (const i of scopes) {
+            const [a, b, h] = records.map(m => m.get(i));
+            const type = summon ? 'summon' : 'begincast';
+            const x = a?.types.cast, y = b?.types[type];
+            const gap = time(b, type) - time(a, 'cast');
+            if (!x || !y || !Number.isFinite(gap) || Math.abs(gap) > (summon ? 1 : 0)) return;
+            if (summon) {
+                if (y % x || y <= x || (pairs.length && y / x !== pairs[0][1] / pairs[0][0])) return;
+            } else {
+                const delay = time(h, 'damage') - time(a, 'cast');
+                if (x !== y || !Number.isFinite(delay) || delay <= 0 || delay > 10) return;
+                delays.push(delay);
+            }
+            pairs.push([x, y]);
+            completed += b.types.cast || 0;
+        }
+        const total = i => pairs.reduce((n, p) => n + p[i], 0);
+        const scope = catalog ? scopes.size + ' 场，同名技能逐场统计' : '本波单实例';
+        if (summon) return [
+            '召唤记录 ' + total(1) / total(0) + ':1',
+            scope + '。完成 ' + total(0) + ' 次，#' + other.id + ' 召唤 ' + total(1) + ' 条。' +
+            pairs.map(p => p.join('→')).join('、') + '。首例相隔不超过 1 秒，比例不代表逐次召唤数量。',
+        ];
+        if (Math.max(...delays) - Math.min(...delays) > 1) return;
+        const times = delays.map(t => Number(t.toFixed(3)));
+        const interval = [...new Set([Math.min(...times), Math.max(...times)])].join('–');
+        return [
+            '首伤约 +' + interval + ' 秒',
+            scope + '。首次施放与 #' + other.id + ' 起手同' + (catalog ? '秒' : '毫秒') +
+            '，#' + hit.id + ' 首伤晚 ' + times.join('、') + ' 秒。施放 ' + total(0) +
+            '，起手 ' + total(1) + '，完成 ' + completed + '。仅首例间隔，未确认每次触发关系。',
+        ];
+    }
+
+    // 目录与单场响应各只索引一次；切波只筛当前技能。
+    const patternIndexes = new WeakMap();
+    function localPatterns(unit, spell) {
+        const catalog = state.mode === 'catalog';
+        const scope = catalog ? data : state.review;
+        if (!scope || !spell.evidence?.length) return [];
+        if (!patternIndexes.has(scope)) {
+            const index = new Map();
+            (catalog ? data.runs : [scope]).forEach((run, i) => {
+                for (const r of run.patterns || []) {
+                    const key = [i, r.npc, r.spell].join(':');
+                    if (!index.has(key)) index.set(key, []);
+                    index.get(key).push(r);
+                }
+            });
+            patternIndexes.set(scope, index);
+        }
+        const index = patternIndexes.get(scope);
+        const get = i => index.get([i, unit.id, spell.id].join(':')) || [];
+        return catalog ? spell.evidence.flatMap(e => get(e.run)) :
+            get(0).filter(r => state.wave === 'all' || String(r.wave) === state.wave);
+    }
+
+    function observations(unit, spell) {
+        const catalog = state.mode === 'catalog';
+        const local = localPatterns(unit, spell);
+        const notes = [];
+        const badges = [];
+        const pairs = local.flatMap(r => r.pairs || []);
+        if (pairs.length) {
+            const conflict = ['conflict', 'blocked', 'defends'].includes(reflection(meta(spell.id)));
+            badges.push('法反配对候选 ×' + pairs.length + (conflict ? ' · 与资料冲突' : ''));
+            notes.push('同波同怪实例，施法目标为已开启法反的战士。施法至移除、移除至返伤各不超过 500 毫秒，差值不超过 50 毫秒。排除竞争和错移命中。两段间隔（毫秒）' +
+                pairs.map(p => p.join('/')).join('、') + '。返伤没有原技能编号，不能确认反射。');
+        }
+        const first = catalog || state.wave !== 'all' ? firstPattern(unit, spell, catalog) : null;
+        if (first) {
+            badges.push(first[0]);
+            notes.push(first[1]);
+        }
+        if (!catalog && state.wave === 'all' && spell.types.cast && unit.spells.some(s => s.id !== spell.id && meta(s.id).name === meta(spell.id).name) && !unit.alias_ids?.length) {
+            const examples = [];
+            let multiple = 0, unmatched = 0;
+            for (const wave of state.review?.waves || []) {
+                const raw = wave.units.find(u => u.id === unit.id);
+                if (!raw?.spells.some(s => s.id === spell.id && s.types.cast)) continue;
+                if (raw.instances !== 1) {
+                    multiple++;
+                    continue;
+                }
+                const spells = raw.spells.map(s => ({...s, evidence: [s]}));
+                const clue = firstPattern({...raw, spells}, spells.find(s => s.id === spell.id), false);
+                if (clue) examples.push('第 ' + wave.id + ' 波 ' + clue[0]);
+                else unmatched++;
+            }
+            if (examples.length) notes.push('本场单实例首例或比例 · ' + examples.join('，') +
+                '。另有 ' + unmatched + ' 波不满足条件，' + multiple + ' 波多实例或实例不明，未计入。');
+        }
+        const summons = new Map();
+        for (const r of local.flatMap(r => r.summons || [])) {
+            if (!summons.has(r.child)) summons.set(r.child, {casts: 0, covered: 0, matched: 0, recorded: 0, verified: {}});
+            const total = summons.get(r.child);
+            for (const k of ['casts', 'covered', 'matched', 'recorded']) total[k] += r[k];
+            for (const [n, count] of Object.entries(r.verified)) total.verified[n] = (total.verified[n] || 0) + count;
+        }
+        for (const [child, r] of summons) {
+            if (!r.matched) continue;
+            const dist = Object.entries(r.verified).map(([n, count]) => n + ' 个不同目标 × ' + count + ' 次');
+            const verified = Object.values(r.verified).reduce((sum, n) => sum + n, 0);
+            notes.push('同实例完成前后 50 毫秒内，#' + child + ' 召唤记录唯一配对 ' + r.matched + '/' + r.recorded +
+                ' 条。关联波中完成 ' + r.casts + ' 次，未配到 ' + (r.casts - r.covered) + ' 次，目标实例缺失或重复 ' +
+                (r.covered - verified) + ' 次。' + dist.join('，'));
+        }
+        const roles = {begincast: '起手选中', cast: '施放选中', damage: '非周期伤害', tick: '周期伤害', applydebuff: '减益落地'};
+        for (const [key, title] of Object.entries(roles)) {
+            const split = local.flatMap(r => r.roles?.[key] ? [r.roles[key]] : []);
+            if (!split.length) continue;
+            const tank = split.reduce((n, p) => n + p[0], 0);
+            const other = split.reduce((n, p) => n + p[1], 0);
+            notes.push(title + ' · 坦克 ' + tank + '，非坦 ' + other + '（单实例波，排除范围和同刻多人，按事件计）');
+        }
+        const t = spell.targeting;
+        const count = t ? t.tank + t.non_tank : 0;
+        if (count && !t.aoe_events && !spell.types.aoe && count === t.single_events) {
+            if (t.selected === count && !t.damage && !t.debuff &&
+                Boolean(spell.types.cast) !== Boolean(spell.types.begincast)) {
+                const tank = t.tank >= t.non_tank;
+                const majority = Math.max(t.tank, t.non_tank);
+                const summary = '点名' + (tank ? '坦克 ' : '非坦 ') + majority + '/' + count;
+                notes.push(summary + '，其余 ' + (count - majority) + ' 次。仅统计职责明确的选择事件，同种怪合计，不代表固定目标。');
+                const comparable = (spell.evidence || []).filter(e => e.targeting?.selected);
+                if (catalog && !unit.alias_ids?.length && count >= 20 && majority / count >= .95 &&
+                    comparable.length >= 3 && comparable.every(e =>
+                        e.targeting[tank ? 'tank' : 'non_tank'] / e.targeting.selected >= .9
+                    )) badges.push(summary);
+            } else if (t.damage === count && !t.selected && !t.debuff) {
+                notes.push('承伤事件 · 坦克 ' + t.tank + '，非坦 ' + t.non_tank + '。可能包含多段，不能据此判断点名。');
+            }
+        }
+        const cleanses = new Map();
+        const sides = {self: '自身', party: '队友', enemy: '敌方', unknown: '目标未明'};
+        for (const r of local) for (const [id, counts] of Object.entries(r.cleanses || {})) {
+            if (!cleanses.has(id)) cleanses.set(id, {});
+            const total = cleanses.get(id);
+            for (const [side, n] of Object.entries(counts)) total[side] = (total[side] || 0) + n;
+        }
+        for (const [id, counts] of cleanses) {
+            const skill = playerAbility(id, local.find(r => r.skills?.[id])?.skills[id]);
+            const targets = Object.entries(counts).map(([side, n]) => sides[side] + ' ×' + n);
+            notes.push(skill + ' 解除光环 #' + spell.id + ' · ' + targets.join('、') + '。同波核对目标和唯一光环来源。');
+        }
+        const gaps = local.flatMap(r => r.restarts || []);
+        if (gaps.length) notes.push('同波同实例被打断后，首次再次起手间隔 ' +
+            gaps.map(t => t / 1000).join('、') + ' 秒。未计没有后续起手的记录，不代表冷却时间。');
+        const ticks = local.flatMap(r => r.ticks || []);
+        if (ticks.length) notes.push('同波同实例对同一目标，连续周期伤害间隔 ' +
+            Math.min(...ticks.map(t => t[1])) + '–' + Math.max(...ticks.map(t => t[2])) +
+            ' 毫秒，共 ' + ticks.reduce((n, t) => n + t[0], 0) + ' 个间隔。仅列至少 3 个且波动不超过 100 毫秒的序列。');
+        return { badges, notes };
+    }
+
 
     function targetingText(spell) {
         const t = spell.targeting;
@@ -857,8 +1047,10 @@
             if (details.length) copy.append(node('small', '', [...new Set(details)].join(' · ')));
             if (matched !== spell.id) copy.append(node('strong', 'atlas-summary', triggerSummary(spell, matched)));
             const badges = combatTags(spell);
+            const insights = observations(unit, spell);
+            for (const badge of insights.badges) badges.append(tag(badge, 'atlas-dispel'));
             const t = spell.targeting;
-            if (t?.tank || t?.non_tank) {
+            if (!insights.badges.some(b => b.startsWith('点名')) && (t?.tank || t?.non_tank)) {
                 const badge = tag('坦 ' + t.tank + ' · 非坦 ' + t.non_tank, 'atlas-target-counts');
                 badge.title = targetingText(spell);
                 badges.append(badge);
@@ -923,6 +1115,13 @@
         if (entry?.invalid_link) body.push(node('small', '', '原链接 #' + entry.invalid_link + ' 指向不符，未采用其效果。'));
         else if (entry?.linked && !ability.name && !ability.assessment?.effects?.length) {
             body.push(node('small', '', '暂无同版法术数据'));
+        }
+        const insights = observations(unit, spell);
+        if (insights.notes.length) {
+            const panel = node('details', 'atlas-evidence-block');
+            panel.append(node('summary', '', '实战观察 · ' + (insights.badges.join(' · ') || '查看依据')));
+            for (const text of insights.notes) panel.append(node('p', '', text));
+            body.push(panel);
         }
         body.push(spellEvidence(spell));
         if (ability.description_from_spell_id) body.push(node('small', '', '关联技能 #' + ability.description_from_spell_id));
@@ -1084,7 +1283,10 @@
             const hits = review.reflect_hits.filter(hit => !state.npcs.size || state.npcs.has(hit.npc));
             if (hits.length) {
                 const first = hits[0].time;
-                at('wave-message').append(' · ', link('23920 伤害事件 ' + hits.length + ' 次（未关联技能）↗',
+                const total = (review.patterns || []).filter(r => !state.npcs.size || state.npcs.has(r.npc))
+                    .reduce((n, r) => n + (r.pairs?.length || 0), 0);
+                const note = total ? '其中 ' + total + ' 次有配对候选' : '未关联技能';
+                at('wave-message').append(' · ', link('23920 伤害事件 ' + hits.length + ' 次（' + note + '）↗',
                     runLink(scopedRun(), Math.max(0, first - 500), first + 1000)));
             }
         }

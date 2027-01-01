@@ -97,9 +97,15 @@ def merge_counts(dest, source):
                 dest['examples'][kind] = source['examples'][kind]
 
 
+def pattern_rows(observations):
+    return [dict(row, npc=canonical(row['npc'])) for row in observations.get('patterns', ())]
+
+
 def review_projection(observations):
     # 先按原始 NPC 与实例确定波次，再归并。
     review = deepcopy(observations.get('review', {}))
+    if 'patterns' in observations:
+        review['patterns'] = pattern_rows(observations)
     review['controls'] = [dict(e, npc=canonical(e['npc'])) for e in control_groups(observations, by_wave=True)]
     review['control_sampled'] = 'npc_control' in observations
     stats = targets(observations, canonical)
@@ -218,6 +224,8 @@ def summarize(dungeon, samples):
                 progress[npc].append(median(values) / evidence['duration_ms'])
         runs[-1]['wave_count'] = sum(w.get('source') == 'wcl' for w in sample.observations.get('review', {}).get('waves', []))
         runs[-1]['control_sampled'] = 'npc_control' in sample.observations
+        if 'patterns' in sample.observations:
+            runs[-1]['patterns'] = pattern_rows(sample.observations)
         per_run = targets(sample.observations, canonical)
         controls.extend(dict(entry, npc=canonical(entry['npc']), run=run) for entry in control_groups(sample.observations))
         for record in sample.observations['units']:
@@ -581,7 +589,7 @@ def store_sample(dungeon, evidence, observations):
             existing.save(update_fields=['observations'])
         digest = evidence.get('source_sha256')
         if digest and digest == existing.evidence.get('source_sha256'):
-            for key in ('npc_control', 'prior_controls', 'targeting'):
+            for key in ('npc_control', 'prior_controls', 'targeting', 'patterns'):
                 if key in existing.observations:
                     observations[key] = existing.observations[key]
             if observations != existing.observations:
@@ -621,6 +629,9 @@ def carry_samples(dungeon, previous):
                 continue
             if not other.evidence.get('players') and sample.evidence.get('players'):
                 other.evidence['players'] = sample.evidence['players']
+            if ('patterns' in sample.observations and wave_windows(sample.observations) == wave_windows(other.observations)
+                    and sample.observations['units'] == other.observations['units']):
+                other.observations.setdefault('patterns', sample.observations['patterns'])
             if 'npc_control' in sample.observations:
                 proof = sample.observations['npc_control']
                 if other.observations.setdefault('npc_control', proof) != proof:
@@ -1039,3 +1050,55 @@ def refresh_targeting(client=None):
             locked = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
             project_dungeon(locked.dungeons.get(pk=dungeon.pk))
     return dict(result)
+
+
+def supplement_patterns(code, fight, client=None, replay=None):
+    """只补当前可见的一场。复用原场次的发现凭据，写前重新核验，不重新选样。"""
+    build = current_build()
+    if not build:
+        return '未初始化'
+    sample = PtrAtlasSample.objects.select_related('dungeon').filter(
+        dungeon__build=build, report_code=code, fight_id=fight).first()
+
+    def visible(dungeon):
+        return next((r for r in dungeon.projection.get('runs', [])
+                     if (r['code'], r['fight']) == (code, fight)), None)
+
+    if not sample or not visible(sample.dungeon):
+        return '非当前公开场次'
+    if 'patterns' in sample.observations:
+        return '已补证'
+    candidate = PtrMplusFight.objects.filter(zone_id=build.zone_id, encounter_id=sample.dungeon.encounter_id,
+                                             report_code=code, fight_id=fight).first()
+    if not candidate:
+        return '缺少同区发现凭据'
+    if replay:
+        report = json.loads(replay.read_bytes())
+        if not report.get('full_events') or not report.get('aura_lifecycle') or report.get('zone') != build.zone_id:
+            return '缓存不是同区完整事件'
+    else:
+        report = fetch_report(client or PtrWclClient(), candidate)
+    prepared = prepare_sample(report, sample.dungeon.client_data, zone=build.zone_id)
+    if not prepared or 'patterns' not in prepared[1] or not wave_windows(prepared[1]):
+        return '缺少完整事件或波次'
+    evidence, observations = prepared
+    with transaction.atomic():
+        PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
+        dungeon = PtrAtlasDungeon.objects.select_for_update().get(pk=sample.dungeon_id)
+        row = PtrAtlasSample.objects.select_for_update().get(pk=sample.pk)
+        run = visible(dungeon)
+        if not run or current_build() != build:
+            return '已退出当前目录'
+        if 'patterns' in row.observations:
+            return '已补证'
+        if (any(row.evidence.get(k) != evidence[k] for k in
+                ('code', 'fight', 'map_id', 'start_ms', 'duration_ms', 'level', 'players'))
+                or wave_windows(row.observations) != wave_windows(observations)
+                or row.observations.get('units') != observations['units']
+                or row.observations.get('review', {}).get('reflect_hits') != observations['review']['reflect_hits']):
+            return '场次、施法记录或波次不一致'
+        row.observations['patterns'] = observations['patterns']
+        run['patterns'] = pattern_rows(row.observations)
+        row.save(update_fields=['observations'])
+        dungeon.save(update_fields=['projection'])
+    return '已保存实战配对'

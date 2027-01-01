@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 from .waves import WaveReview
+from .inference import Patterns
 from .targeting import TargetLog
 
 ZONE = 64
@@ -113,6 +114,9 @@ def collect_observations(report, client_data, player_roles=None):
     review = WaveReview(fight)
     friendly_players = set(fight.get("friendlyPlayers") or ())
 
+    patterns = Patterns(report, review, targeting.roles) if report.get("full_events") else None
+    aura_wave = {}
+
     def unit_for(aid):
         actor = actors[aid]
         npc = actor['gameID']
@@ -180,6 +184,9 @@ def collect_observations(report, client_data, player_roles=None):
         second = int((e['timestamp'] - fight['startTime']) / 1000)
         enemy = is_enemy(e, src, 'source')
         enemy_target = is_enemy(e, dest, 'target')
+        if patterns:
+            patterns.observe(e, src, dest, actors[source]['gameID'] if enemy else None,
+                             actors[target]['gameID'] if enemy_target else None)
         aura_key = dest, sid
         if kind in AURA_ADD:
             if kind in {'applydebuff', 'refreshdebuff'} and sid == 317898 and source == target:
@@ -187,6 +194,8 @@ def collect_observations(report, client_data, player_roles=None):
                 continue
             if complete_aura_lifecycle and source is not None:
                 active_auras[aura_key].add(src)
+                if patterns:
+                    aura_wave[aura_key, src] = patterns.window(e['timestamp']) if e.get('sourceInstance') else None
         elif kind in AURA_REMOVE:
             # 驱散和移除可以出现在同一毫秒。
             removed.append(aura_key)
@@ -207,6 +216,9 @@ def collect_observations(report, client_data, player_roles=None):
                 caster, instance = next(iter(prior))
                 if caster in actors and (caster, instance) not in friendly_summons:
                     record = unit_for(caster)
+                    if patterns and extra:
+                        patterns.dispel(e, record['id'], (caster, instance),
+                                        aura_wave.get(((dest, extra), (caster, instance))), enemy_target)
                     count(record, extra, 'dispel', second)
                     review.record(e, (caster, instance), record['id'], extra, 'dispel', None, target_kind(target))
             continue
@@ -236,6 +248,8 @@ def collect_observations(report, client_data, player_roles=None):
         and e.get('sourceID') in friendly_players and e.get('targetID') in actors
     ]
     result = dict(units=list(units.values()), excluded=dict(blocked), review=replay)
+    if patterns:
+        result['patterns'] = patterns.output()
     if targeting.roles:
         result['targeting'] = targeting.output()
     return result

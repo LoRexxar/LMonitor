@@ -49,6 +49,96 @@ class PtrMplusAtlasTests(TestCase):
         cls.discovered = PtrMplusFight.objects.create(report_code=CODE, fight_id=3, zone_id=64, encounter_id=60725,
             keystone_level=16, is_timed=True, fight_started_at=START + timedelta(seconds=1))
 
+    def test_pattern_pairs_are_unique_and_local(self):
+        from copy import deepcopy
+        from botend.services.ptr_mplus_atlas.storage import supplement_patterns, review_projection
+        pulls = [dict(id=i, encounterID=0, kill=True, startTime=t, endTime=t + 10000)
+                 for i, t in enumerate((1000, 11000), 1)]
+        src = report(pulls=pulls, events=[
+            event('applybuff', 23920, 1), dict(event('cast', 99, sourceInstance=1), timestamp=3000),
+            dict(event('removebuff', 23920, 1), timestamp=3200),
+            dict(event('damage', 23920, 1, 10, targetInstance=1), timestamp=3400),
+        ])
+        src.update(full_events=True, aura_lifecycle=True)
+        src['players'][0]['subType'] = 'Warrior'
+
+        def prepare(r):
+            return prepare_sample(r, self.dungeon.client_data, player_roles={})
+
+        evidence, obs = prepare(src)
+        self.assertEqual(obs['patterns'], [dict(npc=43537, spell=99, wave=1, pairs=[[200, 200]])])
+        self.assertEqual(review_projection(obs)['patterns'], obs['patterns'])
+        for changes in ({'targetInstance': None}, {'targetInstance': 2}, {'sourceID': 2}, {'timestamp': 11001}, {'timestamp': 3800}):
+            bad = deepcopy(src)
+            bad['events'][-1].update(changes)
+            self.assertFalse(prepare(bad)[1]['patterns'])
+        for extra in (dict(event('cast', 98), timestamp=3100), src['events'][-1],
+                      dict(event('cast', 99, sourceInstance=1), timestamp=8000)):
+            self.assertFalse(prepare(dict(src, events=src['events']+[extra]))[1]['patterns'])
+        self.assertFalse(prepare(dict(src, players=[]))[1]['patterns'])
+        obs.pop('patterns')
+        store_sample(self.dungeon, evidence, obs)
+        with patch('botend.services.ptr_mplus_atlas.storage.fetch_report', return_value=src) as fetch:
+            self.assertEqual(supplement_patterns(CODE, 3, Mock()), '非当前公开场次')
+            project_dungeon(self.dungeon)
+            old = deepcopy(self.dungeon.projection)
+            cached = Mock()
+            cached.read_bytes.return_value = json.dumps(dict(src, zone=66)).encode()
+            self.assertEqual(supplement_patterns(CODE, 3, replay=cached), '缓存不是同区完整事件')
+            drift = deepcopy(src)
+            drift['fight']['dungeonPulls'][0]['endTime'] -= 1
+            cached.read_bytes.return_value = json.dumps(drift).encode()
+            self.assertIn('不一致', supplement_patterns(CODE, 3, replay=cached))
+            self.assertEqual(supplement_patterns(CODE, 3, Mock()), '已保存实战配对')
+            self.assertEqual(supplement_patterns(CODE, 3, Mock()), '已补证')
+            self.assertEqual(fetch.call_count, 1)
+            self.dungeon.refresh_from_db()
+            saved = self.dungeon.samples.get().observations
+            self.assertEqual(self.dungeon.projection['runs'][0].pop('patterns'), saved.pop('patterns'))
+            self.assertEqual(self.dungeon.projection, old)
+            self.assertEqual(saved, obs)
+
+    def test_pattern_summon_unique_targets_and_uncovered(self):
+        pulls = [dict(id=1, encounterID=0, kill=True, startTime=1000, endTime=11000)]
+        events = [dict(event('summon', 71, target=11, targetInstance=n), timestamp=t-4)
+                  for t, group in [(2000, [1, 2, 3]), (3000, [4, 4]), (4000, [None])] for n in group]
+        events.extend(dict(event('cast', 70), timestamp=t) for t in range(2000, 6000, 1000))
+        src = report(pulls=pulls, events=sorted(events, key=lambda e: e['timestamp']))
+        src['full_events'] = True
+        src['abilities'] = [dict(gameID=i, name='召唤测试') for i in (70, 71)]
+        for e in src['events']:
+            e.update(sourceInstance=1)
+        _, obs = prepare_sample(src, self.dungeon.client_data, player_roles={})
+        self.assertEqual(obs['patterns'][0]['summons'], [dict(child=71, casts=4, recorded=6, matched=6,
+                                                            covered=3, verified={'3': 1})])
+
+    def test_pattern_separate_channels_and_timings(self):
+        src = report(pulls=[dict(id=1, encounterID=0, kill=True, startTime=1000, endTime=12000)],
+                     events=[event('cast', 45), event('damage', 45, target=2), event('applydebuff', 45),
+                             dict(event('dispel', 57, 2, 1, extraAbilityGameID=45), timestamp=2020),
+                             dict(event('interrupt', 23, 2, 10, extraAbilityGameID=45), timestamp=2100),
+                             dict(event('begincast', 45), timestamp=3000),
+                             *[dict(event('damage', 45, tick=True), timestamp=t) for t in range(4000,8000,1000)]])
+        src.update(full_events=True, aura_lifecycle=True)
+        for e in src['events']:
+            e.update(sourceInstance=1, targetInstance=1)
+        roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
+        row, = prepare_sample(src, self.dungeon.client_data, player_roles=roles)[1]['patterns']
+        self.assertEqual(row['roles']['cast'], [1, 0])
+        self.assertEqual(row['roles']['damage'], [0, 1])
+        self.assertEqual(row['roles']['tick'], [4, 0])
+        self.assertEqual(row['cleanses'], {'57': {'party': 1}})
+        src['events'][3]['sourceID'] = 1
+        own, = prepare_sample(src, self.dungeon.client_data, player_roles=roles)[1]['patterns']
+        self.assertEqual(own['cleanses'], {'57': {'self': 1}})
+        for target, side in ((11, 'enemy'), (99, 'unknown')):
+            for event_row in src['events'][2:4]:
+                event_row['targetID'] = target
+            changed, = prepare_sample(src, self.dungeon.client_data, player_roles=roles)[1]['patterns']
+            self.assertEqual(changed['cleanses'], {'57': {side: 1}})
+        self.assertEqual(row['restarts'], [900])
+        self.assertEqual(row['ticks'], [[3, 1000, 1000]])
+
     def test_repair_confirmed_old_text_only(self):
         from io import StringIO
         from django.core.management import call_command, CommandError

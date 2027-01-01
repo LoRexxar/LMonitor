@@ -30,6 +30,8 @@ class Command(BaseCommand):
         actions.add_argument('--backfill', action='store_true', help='只回填现有角色名单并重新选样')
         parser.add_argument('--refresh-targeting', action='store_true', help='回补入选场次的目标职责并重新投影')
         parser.add_argument('--translate', action='store_true', help='调用翻译服务补齐当前投影的英文')
+        parser.add_argument('--patterns', action='append', default=[], metavar='报告-场次',
+                            help='仅给当前公开场次补实战配对，最多六场')
         parser.add_argument('--control', action='append', default=[], metavar='报告-场次',
                             help='仅为指定已入库公开场次补充玩家控制证据，每次最多 6 场')
 
@@ -41,6 +43,19 @@ class Command(BaseCommand):
         if len(controls) > 6 or not all(controls):
             raise CommandError('--control 接受报告代码-场次编号，每次最多 6 场')
         action = options['refresh_targeting'] or fetch is not None or controls or options['refresh_all'] or options['translate'] or options['backfill']
+        if options['patterns']:
+            from botend.services.ptr_mplus_atlas.storage import supplement_patterns
+            keys = [re.fullmatch(r'([A-Za-z0-9]{16})-([1-9][0-9]{0,7})', key) for key in options['patterns']]
+            if (action or db2 or assets or build or options['players'] or (options['offline'] and not replay)
+                    or (replay and (len(keys) != 1 or not replay.is_file()))
+                    or options['refresh_journal'] or options['follow'] or len(keys) > 6 or not all(keys)):
+                raise CommandError('--patterns 单独使用，接受报告代码-场次编号，每次最多 6 场')
+            for code, fight in dict.fromkeys((m[1], int(m[2])) for m in keys):
+                try:
+                    self.stdout.write(supplement_patterns(code, fight, replay=replay))
+                except (ValueError, KeyError, TypeError, OSError) as exc:
+                    raise CommandError('补证中止，场次或事件不完整') from exc
+            return
         if options['players']:
             from botend.services.ptr_mplus_atlas.player_sources import refresh_players
             if action or replay or db2 or assets or build:
