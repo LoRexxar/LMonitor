@@ -4,6 +4,16 @@
     const data = JSON.parse(document.querySelector('#ptr-atlas-data').textContent);
     const at = (name) => root.querySelector('[data-' + name + ']');
     const units = new Map(data.units.map(unit => [unit.id, unit]));
+    // 仅清理页面副本。采样后的原始章节可能只含编号、空链接或未解析的 DB2 表达式。
+    function displayText(value) {
+        const text = (value || '').replace(/\|Hspell:\d+\|h|\|h/g, '').trim();
+        return /^(?:第\s*\d+\s*(?:部分|区)|section\s*#?\s*\d+|\[PH\])$|\$|\|H/i.test(text) ? '' : text;
+    }
+    for (const info of Object.values(data.spells)) {
+        for (const key of ['name', 'description', 'source_text', 'name_original', 'description_original']) {
+            if (info[key]) info[key] = displayText(info[key]);
+        }
+    }
     // 目录按遭遇成员关联展示，行仍持有原单位。复盘不使用此索引。
     const parents = new Map();
     const folded = new Map();
@@ -12,6 +22,7 @@
         for (const spell of unit.spells) {
             const hosts = new Set();
             for (const section of spell.sections || []) {
+                for (const key of ['title', 'body', 'via', 'group']) section[key] = displayText(section[key]);
                 const bosses = section.npcs.filter(id => units.get(id)?.role === 'boss');
                 for (const id of bosses) encounters.set(id, section.encounter);
                 if (bosses.includes(unit.id)) continue;
@@ -106,10 +117,14 @@
     const normalized = (value) => String(value ?? '').trim().toLocaleLowerCase();
     const meta = (id) => data.spells[id] || {};
     const chinese = text => /[一-鿿]/.test(text || '');
+    // 旧投影的完整中文直节能纠正旧版法术文本。单独的标题或难度补句不能覆盖法术资料。
+    const fullSection = spell => spell.sections?.find(s => !s.linked && chinese(s.title) &&
+        chinese(s.body) && !/^在史诗难度下/.test(s.body));
     function spellName(spell) {
-        const name = meta(spell.id).name || spell.original;
-        const titles = (spell.sections || []).filter(s => !s.linked && chinese(s.title)).map(s => s.title);
-        return [...new Set(titles)].join(' / ') || name || spell.sections?.[0]?.title ||
+        const name = meta(spell.id).name;
+        const title = spell.sections?.find(s => !s.linked && chinese(s.title))?.title;
+        return fullSection(spell)?.title || (chinese(name) && name) || title || name ||
+            displayText(spell.original) || spell.sections?.find(s => s.title)?.title ||
             (spell.id > 0 ? '技能 #' + spell.id : '关联机制');
     }
     const owner = unit => unit.role === 'encounter' ? unit.name + ' · 关联机制' :
@@ -127,7 +142,8 @@
 
     function description(unit, spell, info) {
         const sections = spell.sections || [];
-        const direct = sections.find(s => !s.linked && chinese(s.body));
+        const direct = fullSection(spell) || (!chinese(info.description) &&
+            sections.find(s => !s.linked && chinese(s.body)));
         if (direct) return readableText(direct.body, info.dynamic, unit);
         if (info.description) return readableText(info.description, info.dynamic, unit);
         const entry = sections[0];
@@ -638,7 +654,7 @@
         return ids.find(id => {
             const info = abilityFor(unit, id);
             const text = [id, unit.id, unit.name, unit.original, info.name, info.search_alias, info.original, info.description, info.mechanic,
-                spell.id, spellName(spell), ...(unit.alias_ids || []), spell.original, info.name_original, info.description_original, unit.name_original,
+                spell.id, spellName(spell), ...(unit.alias_ids || []), displayText(spell.original), info.name_original, info.description_original, unit.name_original,
                 ...(spell.sections || []).flatMap(s => [sectionLabel(s), s.body, s.section, s.invalid_link, ...s.npcs])].some(value => normalized(value).includes(query));
             if (!text || !accepts('school', v => info.school?.includes(v)) ||
                 !accepts('alert', v => meta(spell.id).alerts?.includes(v)) ||
