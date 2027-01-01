@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261230_wd7">
     <link rel="stylesheet" href="{% static 'shared/css/wowdaily-design-system.css' %}?v=20261230_wd6">
     <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=20261229_wd3">
-    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=journal1"></script>{% endif %}
+    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=catalog2"></script>{% endif %}
 </head>
 <body class="portal-bg">
     {% include 'portal/_header.html' %}
@@ -66,7 +66,7 @@
                     <div class="atlas-composition" data-selected-npcs></div>
                     <details class="atlas-more" data-more open>
                         <summary>筛选条件<span data-active></span></summary>
-                        <div class="atlas-alerts"><label>手册预警<select data-alert></select></label></div>
+                        <div class="atlas-alerts"><label>技能预警<select data-alert></select></label></div>
                         <div class="atlas-quick">
                             <strong>快速筛选</strong>
                             <label>目标记录<select data-pattern><option value="tank">有坦克记录</option><option value="non_tank">有非坦记录</option></select></label>
@@ -74,7 +74,7 @@
                             <label>怪物类别<select data-role aria-label="怪物类别">
                                 <option value="">全部类别</option><option value="boss">首领</option>
                                 <option value="enemy">非首领</option><option value="summon">召唤物</option>
-                                <option value="unknown">角色未知</option><option value="encounter">手册遭遇</option>
+                                <option value="unknown">角色未知</option><option value="encounter">关联机制</option>
                             </select></label>
                         </div>
                         <section class="atlas-remedies" aria-label="驱散与解控">
@@ -161,7 +161,7 @@
                         </div>
                         <p class="atlas-map-empty" data-map-empty hidden></p>
                     </div>
-                    <p class="atlas-map-note">蓝点为该场敌方实例首次可用的交战位置。金点为客户端手册位置。</p>
+                    <p class="atlas-map-note">蓝点为该场敌方实例首次可用的交战位置。金点为首领位置。</p>
                 </details>
                 <section class="atlas-panel atlas-detail" data-detail aria-labelledby="atlas-detail-title" hidden>
                     <div class="atlas-detail-head">
@@ -174,7 +174,7 @@
         </div>
         <details class="atlas-sources">
             <summary>版本、波次和证据口径</summary>
-            <p>每本按时间选取最近五场 15 层及以上的完整队伍记录，任意两场最多重合两人。目录补列手册技能及正文明确链接，未实测项仅供客户端推断，单场与波次只列实录。手册预警与客户端驱散类型、打断实录分别显示。客户端资料为测试服 {{ build.version }} 的 DB2 与 CASC。该构建于北京时间 {{ build.released_at|timezone:"Asia/Shanghai"|date:"Y-m-d H:i:s" }} 发布。WCL 发布前场次标为历史观察，发布当时及之后的记录构建仍未核实。</p>
+            <p>每本按时间选取最近五场 15 层及以上的完整队伍记录，任意两场最多重合两人。目录补列手册技能及正文明确链接，未实测项仅供客户端推断，单场与波次只列实录。技能预警与客户端驱散类型、打断实录分别显示。客户端资料为测试服 {{ build.version }} 的 DB2 与 CASC。该构建于北京时间 {{ build.released_at|timezone:"Asia/Shanghai"|date:"Y-m-d H:i:s" }} 发布。WCL 发布前场次标为历史观察，发布当时及之后的记录构建仍未核实。</p>
             <p>职业资料取自 {{ atlas.remedies.version }} 的客户端法术表和天赋树。驱散按光环的驱散类型匹配，解控按机制和效果匹配。定身、诱捕和移动减缓可合并查询。仅有移动减缓效果时，不视为诱捕。目录包含不同专精、宠物和互斥天赋的可选方案，不代表当前角色已经学会。</p>
             <p>玩家减益须有当前范围的玩家减益记录或客户端负面光环标记。敌方增益须有当前范围的增益记录。免疫清除单列学派对照。类型匹配不能证明某场成功驱散，也不保证能解除特殊机制。</p>
             <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。全副本按每场首次活动时间占该场时长的比例取中位数，具体场次和波次按范围内首次活动时间排列，缺记录的排在最后。没有 WCL 窗口的事件保留在未归波次。怪物数量是有记录的实例数。</p>
