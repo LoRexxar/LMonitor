@@ -183,7 +183,8 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
     .ptr-atlas .atlas-skill { grid-template-columns: 1.6rem minmax(0, 1fr) auto; min-height: 3.65rem; gap: .23rem .42rem; }
     .atlas-skill .atlas-icon { width: 1.6rem; height: 1.6rem; }
     .atlas-skill-effect { grid-column: 2 / 4; grid-row: 2; }
-    .atlas-skill-actions { grid-column: 3; grid-row: 1; max-width: 8rem; }
+    .atlas-skill .atlas-skill-actions { grid-column: 2 / 4; grid-row: 3; }
+    .atlas-skill-actions:empty { display: none; }
     .atlas-skill-name strong { font-size: .8rem; }
 }
 
@@ -371,7 +372,7 @@ body.portal-bg { margin: 0; font-family: system-ui, "Microsoft YaHei", sans-seri
     .atlas-answers-aside .atlas-answer { grid-column:5; }
 }
 @media(max-width:540px) {
-    .atlas-answer { grid-row:3; margin-top:.12rem; }
+    .atlas-answer { grid-row:4; margin-top:.12rem; }
 }
 @media(max-width:1100px) {
     .atlas-remedy-filters { grid-template-columns:repeat(3,minmax(0,1fr)); }

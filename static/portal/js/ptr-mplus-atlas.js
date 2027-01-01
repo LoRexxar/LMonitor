@@ -9,7 +9,16 @@
         const text = (value || '').replace(/\|Hspell:\d+\|h|\|h/g, '').trim();
         return /^(?:第\s*\d+\s*(?:部分|区)|section\s*#?\s*\d+|\[PH\])$|\$|\|H/i.test(text) ? '' : text;
     }
+    // 旧投影已保存同难度的原槽，补足派生效果中缺少的两种直接伤害。
+    const damageKinds = {9: 'leech', 31: 'weapon_percent'};
     for (const info of Object.values(data.spells)) {
+        for (const slot of info.assessment?.effects || []) {
+            const kind = damageKinds[slot.Effect];
+            if (kind && !info.effects?.some(e => e.effect === slot.Effect)) {
+                (info.effects ??= []).push({kind, effect: slot.Effect,
+                    targets: [slot.ImplicitTarget_0, slot.ImplicitTarget_1].filter(Boolean)});
+            }
+        }
         for (const key of ['name', 'description', 'source_text', 'name_original', 'description_original']) {
             if (info[key]) info[key] = displayText(info[key]);
         }
@@ -41,18 +50,18 @@
     const imageURL = (digest) => digest && root.dataset.assetUrl.replace(/0{64}(?=\.webp$)/, digest);
     const label = {
         boss: '首领', enemy: '非首领', summon: '召唤物', unknown: '未知',
-        defends: '反射仅防御', blocked: '禁止反射', allowed: '允许反射标记',
+        defends: '法反仅防御', blocked: '禁止法反', possible: '可能法反', conflict: '法反标记冲突',
         dot: '周期伤害光环', area_periodic: '区域周期光环',
-        hot: '周期治疗', heal: '治疗', direct_damage: '直接伤害', aura: '光环',
+        hot: '周期治疗', heal: '治疗', direct_damage: '直接伤害', weapon_percent: '武器百分比伤害', leech: '吸血伤害', aura: '光环',
         remove_aura: '驱散效果', trigger: '触发', interrupt_cast: '打断效果', knockback: '击退',
-        interrupt: '打断', dispel: '被驱散', dispel_cast: '施放驱散', begincast: '开始施法',
+        interrupt: '被打断', dispel: '被驱散', dispel_cast: '施放驱散', begincast: '开始施法',
         cast: '完成施法', damage: '伤害', applybuff: '施加增益', refreshdebuff: '刷新减益', applydebuff: '施加减益', aoe: '范围伤害',
         client: '客户端', translation: '暂译', wcl: 'WCL',
     };
     const logTypes = ['interrupt', 'dispel', 'dispel_cast', 'begincast', 'cast', 'damage', 'refreshdebuff', 'applydebuff', 'applybuff', 'heal', 'summon', 'aoe'];
     const date = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
     const runDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-    const styles = { cast: '有施法时间', channel: '引导', instant: '基础瞬发', passive: '被动', unknown: '施法字段缺失' };
+    const styles = { cast: '读条', channel: '引导', instant: '瞬发（有施放记录）', passive: '被动', unknown: '施法方式未确认' };
     const selectors = {
         1: '自身', 2: '附近敌方', 6: '指定敌方', 7: '起点区域单位', 8: '落点区域单位',
         15: '起点区域敌方', 16: '落点区域敌方', 18: '施法者位置', 21: '指定友方', 22: '施法者起点',
@@ -68,19 +77,19 @@
     const targets = Object.fromEntries([...targetIds].map(id => [id, selectorName(id)]));
     targets.unknown = '无选择器记录';
     const cc = { stun: '昏迷', daze: '眩惑（减速）', fear: '恐惧', incapacitate: '瘫痪', disorient: '迷惑',
-        knockback: '击退', pull: '拉拽', grip: '牵引', horror: '惊骇', sap: '闷棍', silence: '沉默', interrupt: '打断施法',
+        knockback: '击退', pull: '拉拽', grip: '牵引', horror: '惊骇', sap: '闷棍', silence: '沉默', interrupt: '打断目标施法',
         charm: '魅惑', root: '定身', sleep: '睡眠', freeze: '冻结', polymorph: '变形', confuse: '混乱' };
     const outcomes = { applied: '光环落地', immune: '本次免疫', attempted: '仅见施放' };
     const kickFilters = {
-        observed: '当前范围有成功打断', journal: '建议打断', silence: '有沉默限制位',
-        special: '特殊打断位', unrecorded: '有读条或引导，未见打断',
+        observed: '实测可打断', journal: '建议打断', likely: '推测可打断',
+        unrecorded: '读条或引导，未见打断', silence: '沉默限制位', special: '特殊打断位',
     };
     const extra = { style: styles, target: targets, kick: kickFilters, inflict: cc,
         received: { ...outcomes, stun: '昏迷落地', fear: '恐惧落地', incapacitate: '瘫痪落地', disorient: '迷惑落地',
             polymorph: '变形落地', pull: '拉拽施放', knockback: '击退施放', unknown: '无可用证据' } };
     for (const [key, choices] of Object.entries(extra)) options(at(key), [['', '全部'], ...Object.entries(choices)]);
     const alerts = {tank:'坦克', dps:'输出', healer:'治疗', heroic:'英雄难度', deadly:'致命', important:'重要',
-        interrupt:'打断', magic:'法术效果', curse:'诅咒', poison:'中毒', disease:'疾病', enrage:'激怒', mythic:'史诗难度', bleed:'流血'};
+        interrupt:'建议打断', magic:'法术效果', curse:'诅咒', poison:'中毒', disease:'疾病', enrage:'激怒', mythic:'史诗难度', bleed:'流血'};
     options(at('alert'), Object.entries(alerts));
     const {actions, players, groups, version} = data.remedies;
     const solutionKeys = ['player', 'spec', 'aid', 'tool'];
@@ -152,6 +161,8 @@
             const relevant = lines.find(line => entry.title && line.includes(entry.title));
             return relevant || '相关机制 · ' + entry.body;
         }
+        // 已识别的效果在机制栏逐项展示，原始编号保留在详情。
+        if (info.effects?.length) return '';
         const effects = info.assessment?.effects?.map(e => e.Effect).filter(Boolean) || [];
         return effects.length ? '效果编号 ' + [...new Set(effects)].join('、') : '暂无技能说明';
     }
@@ -222,6 +233,7 @@
             const image = node('img');
             image.alt = '';
             image.loading = 'lazy';
+            image.addEventListener('error', () => image.remove());
             image.src = source;
             box.append(image);
         } else {
@@ -380,15 +392,67 @@
         }));
     }
 
-    function kickEvidence(spell, key) {
-        const info = meta(spell.id);
+    // 只用该技能自身的难度记录。法反伤害事件无法反推原技能。
+    function reflection(info) {
         const a = info.assessment;
-        if (key === 'observed') return !!spell.types.interrupt;
-        if (key === 'journal') return info.alerts?.includes('interrupt');
-        if (key === 'silence') return a?.silence === true;
-        if (key === 'special') return a?.interrupt_flag === true;
-        return key === 'unrecorded' && !spell.types.interrupt &&
-            (spell.types.begincast || ['cast', 'channel'].includes(a?.cast_style));
+        const flags = a?.reflection || [];
+        const misc = a?.sources.SpellMisc;
+        const blocked = flags.includes('blocked') || info.no_reflection;
+        const defends = flags.includes('defends');
+        if (blocked && (defends || flags.includes('allowed'))) return 'conflict';
+        if (blocked) return 'blocked';
+        if (defends) return 'defends';
+        if (!misc || !Array.isArray(info.radius) || ![misc.Attributes_0, misc.Attributes_1, misc.Attributes_7].every(Number.isInteger) ||
+            (misc.Attributes_0 & 0x20000050) || (misc.Attributes_1 & 0x80) || a.sources.SpellCategories?.DefenseType !== 1 ||
+            info.radius?.length || a.sources.SpellTargetRestrictions?.MaxTargets > 1) return 'unknown';
+        // 魔法直伤、指定敌方，所有效果都必须是同一单体，排除连锁和范围。
+        return a.effects.some(e => e.Effect === 2) && a.effects.every(e =>
+            e.ImplicitTarget_0 === 6 && e.ImplicitTarget_1 === 0 && [0, 1].includes(e.EffectChainTargets)
+        ) ? 'possible' : 'unknown';
+    }
+
+    function castStyle(spell) {
+        const style = meta(spell.id).assessment?.cast_style;
+        if (style === 'channel' || style === 'passive') return style;
+        if (spell.types.begincast) return 'cast';
+        if (style === 'instant' && !spell.types.cast) return 'unknown';
+        return style || 'unknown';
+    }
+
+    function kickState(spell) {
+        if (spell.types.interrupt) return 'observed';
+        const info = meta(spell.id);
+        if (info.alerts?.includes('interrupt')) return 'journal';
+        if (!['cast', 'channel'].includes(castStyle(spell))) return '';
+        const a = info.assessment;
+        return ['cast', 'channel'].includes(a?.cast_style) && (a.interrupt_flag || a.silence)
+            ? 'likely' : 'unrecorded';
+    }
+
+    function kickMatches(spell, key) {
+        const a = meta(spell.id).assessment;
+        if (key === 'journal') return meta(spell.id).alerts?.includes('interrupt');
+        if (key === 'silence') return a?.silence;
+        if (key === 'special') return a?.interrupt_flag;
+        if (key === 'unrecorded') return !spell.types.interrupt && ['cast', 'channel'].includes(castStyle(spell));
+        return kickState(spell) === key;
+    }
+
+    function combatTags(spell) {
+        const info = meta(spell.id);
+        const group = node('span', 'atlas-skill-actions');
+        const style = castStyle(spell);
+        const kick = kickState(spell);
+        const reflect = reflection(info);
+        if (style !== 'unknown') {
+            const time = style === 'cast' && info.cast > 0 ? ' ' + info.cast / 1000 + '秒' : '';
+            group.append(tag((style === 'instant' ? '瞬发' : styles[style]) + time, 'atlas-cast'));
+        }
+        if (kick === 'observed') group.append(tag('实测可打断 ×' + spell.types.interrupt, 'atlas-good'));
+        else if (kick && kick !== 'unrecorded') group.append(tag(kickFilters[kick], 'atlas-journal'));
+        if (reflect === 'unknown' && info.assessment?.reflection.includes('allowed')) group.append(tag('允许反射标记'));
+        if (reflect !== 'unknown') group.append(tag(label[reflect], reflect === 'possible' ? 'atlas-dispel' : ''));
+        return group;
     }
 
     function received(id) {
@@ -428,14 +492,28 @@
     function spellEvidence(spell) {
         const a = meta(spell.id).assessment;
         const box = node('section', 'atlas-evidence-block');
-        if (spell.types.interrupt) box.append(node('h3', '', '成功打断 ' + spell.types.interrupt + ' 次'));
+        const kick = kickState(spell);
+        const reflect = reflection(meta(spell.id));
+        const why = {
+            possible: '魔法类单体直伤，指定敌方且无连锁或范围证据，实际反射待验证。',
+            blocked: '技能属性明确禁止反射。',
+            defends: '仅有防御作用，不推定能反弹伤害。',
+            conflict: '禁止反射与其他反射标记并存，不能确认可反射。',
+            unknown: '法反未确认。没有禁止标记也不能证明可反射。',
+        };
+        box.append(combatTags(spell), node('p', '', why[reflect]));
+        if (kick === 'observed') box.append(node('p', '', '当前范围内该怪物的这项施法有成功打断记录。'));
+        else if (kick === 'journal') box.append(node('p', '', '技能预警建议打断，当前范围内未确认成功。'));
+        else if (kick === 'likely') box.append(node('p', '', '读条或引导有打断相关属性，怪物免疫或阶段可能影响结果。'));
+        else box.append(node('p', '', '能否打断未确认。'));
         if (a) {
             const shown = new Set((meta(spell.id).effects || []).flatMap(e => e.targets || []));
             const facts = [...a.targets.filter(id => !shown.has(id)).map(selectorName), ...a.controls.map(k => cc[k])];
             const maxTargets = a.sources.SpellTargetRestrictions?.MaxTargets;
             if (maxTargets > 0) facts.push('目标上限 ' + maxTargets);
-            if (a.silence) facts.push('沉默限制位');
-            if (a.interrupt_flag) facts.push('特殊打断位');
+            if (a.silence) facts.push('施法受沉默限制');
+            if (a.interrupt_flag) facts.push('特殊打断属性');
+            if (a.reflection.includes('allowed')) facts.push('有允许反射标记');
             if (facts.length) box.append(node('p', '', facts.join(' · ')));
             if (!Object.keys(a.sources).length && !a.effects.length) return box;
             const raw = node('details', 'atlas-original');
@@ -559,7 +637,7 @@
         return item;
     }
 
-    function appendAnswers(item, tools) {
+    function appendAnswers(item, tools, triggered) {
         // 同一技能可能有多种专精或天赋条件。行内只列一次，详情仍按条件逐条展示。
         const bySkill = new Map();
         for (const action of tools.filter(enabledAction)) {
@@ -568,6 +646,7 @@
         }
         if (!bySkill.size) return;
         const answer = node('span', 'atlas-answer');
+        if (triggered) answer.append(tag('应对触发技能'));
         for (const variants of bySkill.values()) {
             const first = variants[0];
             const pill = node('span', 'atlas-counter');
@@ -652,6 +731,8 @@
         const query = normalized(at('search').value).replace(/^#/, '');
         const ids = [spell.id, ...new Set((meta(spell.id).effects || []).map(effect => effect.trigger).filter(id => id && id !== spell.id))];
         return ids.find(id => {
+            // 触发技能保留效果、学派、驱散和解法检索。施法和法反只判断主技能。
+            if (id !== spell.id && (has('reflect') || Object.keys(extra).some(k => k !== 'received' && has(k)))) return false;
             const info = abilityFor(unit, id);
             const text = [id, unit.id, unit.name, unit.original, info.name, info.search_alias, info.original, info.description, info.mechanic,
                 spell.id, spellName(spell), ...(unit.alias_ids || []), displayText(spell.original), info.name_original, info.description_original, unit.name_original,
@@ -666,6 +747,7 @@
             }
             if (!accepts('effect', effect => {
                 const client = info.effects?.some(item => item.kind === effect ||
+                    (effect === 'direct_damage' && damageKinds[item.effect]) ||
                     (effect === 'aura' && ['dot', 'hot', 'area_periodic'].includes(item.kind)));
                 const observed = id === spell.id && (
                     (effect === 'cast' && (spell.types.cast || spell.types.begincast)) ||
@@ -675,13 +757,11 @@
                 return client || observed || bleed;
             })) return false;
             const a = info.assessment;
-            if (Object.keys(extra).some(k => k !== 'received' && has(k)) && id !== spell.id) return false;
-            if (!accepts('style', v => v === (a?.cast_style || 'unknown')) ||
+            if (!accepts('style', v => v === castStyle(spell)) ||
                 !accepts('target', v => v === 'unknown' ? !a?.targets.length : a?.targets.includes(Number(v))) ||
-                !accepts('kick', v => kickEvidence(spell, v)) ||
+                !accepts('kick', v => kickMatches(spell, v)) ||
                 !accepts('inflict', v => a?.controls.includes(v))) return false;
-            return accepts('reflect', v => id === spell.id &&
-                (v === 'unknown' ? !a?.reflection.length : a?.reflection.includes(v)));
+            return accepts('reflect', v => v === 'allowed' ? a?.reflection.includes(v) : reflection(info) === v);
         });
     }
 
@@ -704,9 +784,16 @@
             a.unit.name.localeCompare(b.unit.name, 'zh') || a.spell.id - b.spell.id);
     }
 
+    function triggerSummary(spell, id) {
+        const info = meta(id);
+        const values = ['触发 ' + (info.name || '技能') + ' #' + id, info.school?.join('/'),
+            ...(info.effects || []).map(e => label[e.kind]), ...(info.assessment?.controls || []).map(k => cc[k]),
+            info.dispel, info.bleed && '流血', ...remediesFor(spell, id).tags];
+        return [...new Set(values.filter(Boolean))].join(' · ');
+    }
+
     function measurements(info) {
         const values = [];
-        if (info.cast != null && info.assessment?.cast_style !== 'channel') values.push(info.cast ? (info.cast / 1000) + ' 秒施法' : '瞬发字段');
         if (info.school?.length) values.push(info.school.join(' / '));
         if (info.range?.includes(50000)) values.push('任意地点范围字段');
         else if (info.range?.length) values.push(info.range.join(' / ') + ' 码距离');
@@ -731,8 +818,7 @@
         }
         for (const row of rows) {
             const { unit, spell, matched } = row;
-            const info = abilityFor(unit, matched);
-            const text = info.description ? info : abilityFor(unit, spell.id);
+            const info = abilityFor(unit, spell.id);
             const same = state.selection?.unit.id === unit.id && state.selection?.spell.id === spell.id;
             const item = button('atlas-skill', '', () => {
                 at('list').querySelector('.atlas-skill[aria-pressed="true"]')?.setAttribute('aria-pressed', 'false');
@@ -756,43 +842,45 @@
             if (caption) name.append(node('small', '', caption));
             if (unit.role === 'encounter' && group && group !== unit.name) name.append(node('small', '', group));
             const copy = node('span', 'atlas-skill-effect');
-            const summary = matched !== spell.id && info.description ?
-                '触发 ' + (info.name || '#' + matched) + ' · ' + readableText(info.description, info.dynamic, unit) : description(unit, spell, text);
-            copy.append(node('span', 'atlas-summary', summary));
-            if (summary === text.description) translated(copy.firstChild, text.description_original);
-            const a = meta(spell.id).assessment;
-            const details = [meta(spell.id).cast > 0 ? meta(spell.id).cast / 1000 + ' 秒' : '',
-                ...(a?.targets || []).map(selectorName), ...(a?.controls || []).map(k => cc[k])].filter(Boolean);
-            if (details.length) copy.append(node('small', '', details.join(' · ')));
-            const badges = node('span', 'atlas-skill-actions');
+            const summary = description(unit, spell, info);
+            if (summary) {
+                copy.append(node('span', 'atlas-summary', summary));
+                if (summary === info.description) translated(copy.firstChild, info.description_original);
+            }
+            const a = info.assessment;
+            const kinds = new Set((info.effects || []).map(e => e.kind));
+            const details = [info.school?.join('/'),
+                kinds.has('aura') && !summary && !a?.controls.length ? '光环' : '',
+                kinds.has('trigger') && !summary ? '触发技能' : '',
+                ...['direct_damage', 'leech', 'weapon_percent', 'dot', 'hot', 'heal', 'area_periodic', 'summon', 'remove_aura'].filter(k => kinds.has(k)).map(k => label[k]),
+                ...(a?.controls || []).map(k => cc[k]), ...(a?.targets || []).map(k => selectors[k])].filter(Boolean);
+            if (details.length) copy.append(node('small', '', [...new Set(details)].join(' · ')));
+            if (matched !== spell.id) copy.append(node('strong', 'atlas-summary', triggerSummary(spell, matched)));
+            const badges = combatTags(spell);
             const t = spell.targeting;
             if (t?.tank || t?.non_tank) {
                 const badge = tag('坦 ' + t.tank + ' · 非坦 ' + t.non_tank, 'atlas-target-counts');
                 badge.title = targetingText(spell);
                 badges.append(badge);
             }
-            if (a?.cast_style === 'channel') badges.append(tag('引导', 'atlas-cast'));
-            else if (a?.cast_style === 'cast' || spell.types.begincast) badges.append(tag('读条', 'atlas-cast'));
-            if (spell.types.interrupt) badges.append(tag('成功打断 ' + spell.types.interrupt + ' 次', 'atlas-good'));
-            if (info.effects?.some(effect => effect.kind === 'dot')) badges.append(tag('DoT', 'atlas-dot-tag'));
             for (const key of meta(spell.id).alerts || []) {
-                if (['deadly', 'important', 'interrupt', 'enrage'].includes(key)) {
+                if (['deadly', 'important', 'enrage'].includes(key)) {
                     badges.append(tag(alerts[key], 'atlas-journal'));
                 }
             }
             if (info.dispel) badges.append(tag(info.dispel, 'atlas-dispel'));
             if (info.bleed) badges.append(tag('流血'));
-            const solution = remediesFor(spell, matched);
+            const solution = remediesFor(spell, spell.id);
             for (const kind of solution.tags) {
                 if (!['移动限制', '控制效果', '流血', '持续伤害'].includes(kind)) badges.append(tag(kind, 'atlas-debuff'));
             }
-            const seen = new Set();
+            const seen = new Set(details);
             for (const badge of [...badges.children]) {
                 if (seen.has(badge.textContent)) badge.remove();
                 else seen.add(badge.textContent);
             }
             item.append(icon(meta(spell.id)), name, copy, badges);
-            if (solutionKeys.some(has)) appendAnswers(item, solution.tools);
+            if (solutionKeys.some(has)) appendAnswers(item, remediesFor(spell, matched).tools, matched !== spell.id);
             result.append(item);
         }
         destination.replaceChildren(result);
@@ -818,7 +906,6 @@
         const { unit, spell, matched } = state.selection;
         const workspace = at('detail-body');
         const ability = abilityFor(unit, spell.id);
-        const info = meta(matched);
         const title = at('detail').querySelector('h2');
         title.textContent = spellName(spell);
         translated(title, ability.name_original);
@@ -829,13 +916,15 @@
         const subtitle = [owner(unit), group && group !== unit.name ? group : '', spell.id > 0 ? '#' + spell.id : ''].filter(Boolean);
         head.append(skillIcon, translated(node('p', '', subtitle.join(' · ')), unit.name_original));
         const text = description(unit, spell, ability);
-        const body = [head, translated(node('p', 'atlas-description', text),
-            text === ability.description ? ability.description_original : '')];
+        const body = [head];
+        if (text) body.push(translated(node('p', 'atlas-description', text),
+            text === ability.description ? ability.description_original : ''));
         const entry = spell.sections?.[0];
         if (entry?.invalid_link) body.push(node('small', '', '原链接 #' + entry.invalid_link + ' 指向不符，未采用其效果。'));
         else if (entry?.linked && !ability.name && !ability.assessment?.effects?.length) {
             body.push(node('small', '', '暂无同版法术数据'));
         }
+        body.push(spellEvidence(spell));
         if (ability.description_from_spell_id) body.push(node('small', '', '关联技能 #' + ability.description_from_spell_id));
         if (ability.source_text && !spell.sections?.some(s => !s.linked && s.body)) {
             const original = node('details', 'atlas-original');
@@ -845,22 +934,27 @@
         const attributes = node('dl', 'atlas-attributes');
         detailsField(attributes, '目标实测', targetingText(spell));
         detailsField(attributes, '预警', (ability.alerts || []).map(k => alerts[k]).join(' · '));
-        detailsField(attributes, '施法信息', measurements(ability).join(' · '));
+        detailsField(attributes, '学派与范围', measurements(ability).join(' · '));
         detailsField(attributes, '目标光环驱散分类', ability.dispel);
         detailsField(attributes, '机制', ability.bleed && !ability.mechanic ? '流血' : ability.mechanic);
-        if (matched !== spell.id) detailsField(attributes, '筛选命中的触发技能', (info.name || '技能') + ' #' + matched);
-        for (const effect of info.effects || []) {
+        for (const effect of ability.effects || []) {
             const entries = [...(effect.targets || []).map(selectorName), effect.tick > 0 ? (effect.tick / 1000) + ' 秒一跳' : '',
                 effect.duration > 0 ? '持续 ' + (effect.duration / 1000) + ' 秒' : ''];
             if (effect.trigger) entries.push('触发 ' + (meta(effect.trigger).name || '技能') + ' #' + effect.trigger);
             detailsField(attributes, label[effect.kind] || effect.kind, entries.filter(Boolean).join(' · ') || '客户端效果 ' + effect.effect);
         }
         if (attributes.childElementCount) body.push(attributes);
-        const solutions = remedyDetails(spell, matched);
+        if (matched !== spell.id) {
+            const child = meta(matched);
+            const panel = node('section', 'atlas-evidence-block');
+            panel.append(node('h3', '', triggerSummary(spell, matched)));
+            if (child.description) panel.append(node('p', '', readableText(child.description, child.dynamic, unit)));
+            const answers = remedyDetails(spell, matched);
+            if (answers.childElementCount) panel.append(answers);
+            body.push(panel);
+        }
+        const solutions = remedyDetails(spell, spell.id);
         if (solutions.childElementCount) body.push(solutions);
-        if (ability.assessment || spell.types.interrupt) body.push(spellEvidence(spell));
-        const flags = ability.assessment?.reflection || [];
-        if (flags.length) body.push(node('p', 'atlas-evidence-block', flags.map(k => label[k]).join(' · ')));
         if (!unit.journal && received(unit.id).length) body.push(controlDetails(unit));
         const evidence = node('section', 'atlas-evidence-block');
         evidence.append(node('h3', '', '实测记录'));
