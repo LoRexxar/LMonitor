@@ -68,20 +68,69 @@ def official_text(version, spells):
         _indexes(version, set(map(int, spells)), offer, exact_build=True)
 
 
-def translate_current():
+def translation_fields(projection, automatic):
+    if not automatic:
+        yield from fields(projection)
+        return
+    # 自动任务只提交客户端目录字段。排除日志兜底、角色、单场、波次及其所有证据。
+    for spell in projection.get('spells', {}).values():
+        for key in FIELDS:
+            if spell.get(key + '_source') != 'wcl':
+                yield spell, key
+    for unit in projection.get('units', []):
+        if unit.get('name_source') == 'client' or (
+                unit.get('name_source') == 'wcl' and unit.get('id', 0) > 0
+                and unit.get('role') in ('boss', 'enemy', 'summon', 'unknown')
+                and unit.get('original') == unit.get('name')):
+            yield unit, 'name'
+    for boss in projection.get('bosses', []):
+        yield boss, 'name'
+        yield boss, 'description'
+
+
+def translate_current(*, automatic=False):
     from botend.management.commands.sync_instance_change_descriptions import translate
-    from .storage import current_build, project_dungeon
+    from .storage import current_build
 
     build = current_build()
     if not build:
-        raise ValueError('请先导入怪物库')
-    pending = {item[key] for p in build.dungeons.values_list('projection', flat=True)
-               for item, key in fields(p) if needs_translation(item.get(key))}
-    updates = translate(sorted(v for v in pending if not is_translated_chinese(build.translations.get(v))))
+        return {'待译': 0, '通过': 0}
+    pending = {clean(item.get(key)) for p in build.dungeons.values_list('projection', flat=True)
+               for item, key in translation_fields(p, automatic) if needs_translation(item.get(key))}
+    pending.discard('')
+    missing = sorted(v for v in pending if not is_translated_chinese(build.translations.get(v)))
+    # 单轮两批，未通过项轮转到末尾，避免失败项挡住后续原文。
+    if automatic and missing:
+        cursor = build.sources.get('translation_after', '')
+        missing = ([v for v in missing if v > cursor] + [v for v in missing if v <= cursor])[:24]
+    updates = translate(missing) if missing else {}
+    result = {'待译': len(pending), '通过': len(updates)}
+    if not pending:
+        return result
     with transaction.atomic():
-        build = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
-        build.translations.update(updates)
-        build.save(update_fields=['translations'])
-        for dungeon in build.dungeons.all():
-            project_dungeon(dungeon)
-    return {'待译': len(pending), '通过': len(updates)}
+        locked = PtrAtlasBuild.objects.select_for_update().filter(pk=build.pk).first()
+        if not locked or current_build().pk != locked.pk:
+            return {'已换版': True}
+        for value, text in updates.items():
+            if not is_translated_chinese(locked.translations.get(value)):
+                locked.translations[value] = text
+        if automatic and missing:
+            if len(updates) < len(missing):
+                locked.sources['translation_after'] = missing[-1]
+            else:
+                locked.sources.pop('translation_after', None)
+        if locked.translations != build.translations or locked.sources != build.sources:
+            locked.save(update_fields=['translations', 'sources'])
+        for dungeon in locked.dungeons.select_for_update().defer('client_data'):
+            changed = False
+            for item, key in translation_fields(dungeon.projection, automatic):
+                value = clean(item.get(key))
+                if value in pending and is_translated_chinese(locked.translations.get(value)):
+                    item[key + '_original'] = value
+                    item[key] = locked.translations[value]
+                    if key != 'description' or not item.get('description_from_spell_id'):
+                        item[key + '_source'] = 'ai'
+                    changed = True
+            if changed:
+                dungeon.save(update_fields=['projection'])
+    return result

@@ -3,11 +3,11 @@
 import json
 import logging
 
-from botend.services.ptr_mplus_atlas.follow import follow_ptr
-
 from botend.controller.plugins.portal.SpecDetailBase import SpecDetailBase
-from botend.services.ptr_mplus_atlas.observations import ZONE
-from botend.services.ptr_mplus_atlas.storage import refresh_discovered
+from botend.services.ptr_mplus_atlas.follow import follow_ptr
+from botend.services.ptr_mplus_atlas.player_sources import refresh_players
+from botend.services.ptr_mplus_atlas.localization import translate_current
+from botend.services.ptr_mplus_atlas.storage import current_build, refresh_discovered
 from botend.services.ptr_mplus_collector import sync_ptr_mplus
 from botend.services.ptr_mplus_selection import get_ptr_mplus_config
 from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
@@ -23,16 +23,25 @@ class PtrMplusMonitor(SpecDetailBase):
             return True
         # 客户端资料不依赖本轮 WCL 结果或日志每日额度。缺源时仍采集，下一轮再试。
         try:
-            catalog = follow_ptr()
+            catalog = follow_ptr(client=self)
         except Exception as error:
             logging.getLogger(__name__).exception('PTR 图鉴资料跟进失败')
             catalog = {'retry': True, 'error': type(error).__name__}
+        try:
+            catalog['players'] = refresh_players()
+        except Exception as error:
+            catalog['players'] = {'retry': True, 'error': type(error).__name__}
         result = sync_ptr_mplus(client=self)
         result['atlas_source'] = catalog
         if result['enabled']:
             result['publish'] = publish_ptr_mplus_snapshots()
-            if result.get('zone_id') == ZONE:
+            active = current_build()
+            if active and result.get('zone_id') == active.zone_id:
                 result['atlas'] = refresh_discovered(client=self, daily=True)
+            try:
+                result['atlas_translation'] = translate_current(automatic=True)
+            except Exception as error:
+                result['atlas_translation'] = {'retry': True, 'error': type(error).__name__}
             self.task.flag = json.dumps(result, ensure_ascii=False)
             self.task.save(update_fields=['flag'])
         return True

@@ -117,7 +117,7 @@ class Assets:
 
         self.ensure(path, f'api/casc/{fid}', 16 * MB, validate, version=self.build)
 
-    def prepare(self, db2, verified, lua=None):
+    def prepare(self, db2, verified, lua=None, rotation=None):
         self.start()
         for name in TABLES:
             self.ensure(self.out / f'{name}.csv', f'db2/{name}/csv', 128 * MB,
@@ -140,9 +140,9 @@ class Assets:
             if previous.get('supplemental_db2', {}).get(legacy.name) != client.checksum(legacy):
                 raise ValueError('已有英文名称表与构建清单不符')
             supplemental[legacy.name] = previous['supplemental_db2'][legacy.name]
-        maps = client.map_data(db2, self.out, {}, prepare=self.image)
+        maps = client.map_data(db2, self.out, {}, prepare=self.image, rotation=rotation)
         if not all(any(f['image'] for f in dungeon['floors']) for dungeon in maps.values()):
-            raise ValueError('八座副本底图不完整')
+            raise ValueError('轮换副本底图不完整')
         # 只借用同赛季日志的法术编号选图。描述、难度、文件号全部取目标构建。
         observations = PtrAtlasSample.objects.filter(
             dungeon__build__in=ptr_builds(),
@@ -166,6 +166,7 @@ class Assets:
 
 
 class Command(BaseCommand):
+    stealth_options = ('rotation',)
     help = __doc__
 
     def add_arguments(self, parser):
@@ -192,9 +193,9 @@ class Command(BaseCommand):
                 raise CommandError('MDT Lua 目录不存在')
             with download_lock(out):
                 if options['offline']:
-                    return Assets(build, out, None).prepare(db2, verified, lua)
+                    return Assets(build, out, None).prepare(db2, verified, lua, options.get('rotation'))
                 with http_session() as session:
-                    return Assets(build, out, session).prepare(db2, verified, lua)
+                    return Assets(build, out, session).prepare(db2, verified, lua, options.get('rotation'))
         except (RequestException, OSError, ValueError, KeyError, TypeError, csv.Error,
                 Image.DecompressionBombError) as exc:
             raise CommandError(f'素材准备失败，修复后可在相同目录续传：{exc}') from exc

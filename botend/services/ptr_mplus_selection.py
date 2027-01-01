@@ -48,7 +48,7 @@ def get_ptr_mplus_config(*, persist=True):
             return PtrMplusConfig(pk=1, **defaults)
         config, _ = PtrMplusConfig.objects.get_or_create(pk=1, defaults=defaults)
     previous_timers = config.dungeon_timers_json
-    if not previous_timers:
+    if not previous_timers and config.zone_id == DEFAULT_PTR_ZONE_ID:
         config.dungeon_timers_json = deepcopy(DEFAULT_PTR_DUNGEON_TIMERS)
         if persist:
             PtrMplusConfig.objects.filter(pk=1, dungeon_timers_json=previous_timers).update(

@@ -42,11 +42,11 @@ def roster(pairs):
     return members if len(members) == 5 else []
 
 
-def fight_evidence(report):
+def fight_evidence(report, zone=ZONE, maps=MAPS):
     fight = report['fight']
-    map_id = MAPS.get(fight['encounterID'])
+    map_id = maps.get(fight['encounterID'])
     start, end = fight['startTime'], fight['endTime']
-    if (report.get('zone', ZONE) != ZONE or map_id is None
+    if (report.get('zone', ZONE) != zone or map_id is None
             or not REPORT_CODE.fullmatch(report['code']) or fight['id'] <= 0
             or fight['keystoneLevel'] <= 0 or not 0 <= start < end):
         raise ValueError('报告、区域或场次标识无效')
@@ -96,7 +96,7 @@ def point(event, bounds):
 def collect_observations(report, client_data, player_roles=None):
     targeting = TargetLog(report, player_roles)
     fight = report['fight']
-    map_id = MAPS[fight['encounterID']]
+    map_id = client_data['id'] if 'id' in client_data else MAPS[fight['encounterID']]
     actors = {a['id']: a for a in report['actors']
               if a['type'] == 'NPC' and a['gameID'] > 0 and not a.get('petOwner')}
     boss_names = {p.get('name', '').casefold() for p in (fight.get('dungeonPulls') or [])

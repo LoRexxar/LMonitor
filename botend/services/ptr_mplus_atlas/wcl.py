@@ -60,16 +60,17 @@ TARGET_FILTER = (
 
 
 def fetch_report(client, candidate, *, targeting_only=False):
+    zone = getattr(candidate, 'zone_id', ZONE)
     code, fight_id = candidate.report_code, candidate.fight_id
     variables = dict(code=code, id=fight_id, expr=TARGET_FILTER if targeting_only else WCL_FILTER)
     report = report_query(client, REPORT_QUERY, variables)
     fights = report.get('fights') or []
-    if ((report.get('zone') or {}).get('id') != ZONE or len(fights) != 1 or fights[0]['id'] != fight_id
+    if ((report.get('zone') or {}).get('id') != zone or len(fights) != 1 or fights[0]['id'] != fight_id
             or fights[0]['encounterID'] != candidate.encounter_id):
         raise SampleUnavailable('报告区域、场次或副本与发现记录不一致')
     fight = fights[0]
     master = report['masterData']
-    result = dict(code=code, zone=ZONE, time=report['startTime'], fight=fight, actors=master['actors'],
+    result = dict(code=code, zone=zone, time=report['startTime'], fight=fight, actors=master['actors'],
                   players=master.get('players') or [],
                   abilities=master.get('abilities') or [], aura_lifecycle=True, events=[])
     if abs(result['time'] + fight['startTime'] - candidate.fight_started_at.timestamp() * 1000) > 2_000:

@@ -205,6 +205,37 @@ class PtrMplusAtlasTests(TestCase):
         self.dungeon.refresh_from_db()
         self.assertTrue(self.dungeon.projection['runs'][0]['control_sampled'])
 
+    def test_translate_only_catalog_and_npc_names_without_reselecting(self):
+        from botend.services.ptr_mplus_atlas.localization import translate_current
+        import copy
+
+        unit = dict(id=43537, original='Earthshaper', name='Earthshaper', name_source='wcl',
+                    role='enemy', runs=[{'player': 'Private'}], spells=[{'evidence': ['Secret']}])
+        view = dict(units=[unit, dict(unit, id=0, role='player', name='Hidden', original='Hidden')],
+                    bosses=[], spells={'1': dict(name='光环', description='Echo'),
+                                      '2': dict(name='Echo'), '3': dict(name='Log', name_source='wcl')})
+        self.dungeon.projection = view
+        self.dungeon.save()
+        with patch('botend.management.commands.sync_instance_change_descriptions.translate',
+                   side_effect=[{}, {'Echo': '回响', 'Earthshaper': '塑地者'}, {'Changed': '新文'}]) as service:
+            for _ in range(3):
+                translate_current(automatic=True)
+            self.assertEqual(service.call_count, 2)
+            for call in service.call_args_list:
+                self.assertEqual(call.args[0], ['Earthshaper', 'Echo'])
+            self.dungeon.refresh_from_db()
+            saved = copy.deepcopy(self.dungeon.projection)
+            self.assertEqual(saved['units'][0]['name'], '塑地者')
+            self.assertEqual(saved['units'][0]['original'], 'Earthshaper')
+            self.assertEqual(saved['units'][0]['spells'], unit['spells'])
+            self.assertEqual(saved['spells']['1']['name'], '光环')
+            self.dungeon.projection['spells']['1']['description'] = 'Changed'
+            self.dungeon.save()
+            translate_current(automatic=True)
+            service.assert_called_with(['Changed'])
+            self.dungeon.refresh_from_db()
+            self.assertEqual(self.dungeon.projection['spells']['1']['description'], '新文')
+
     def test_translation_cache_and_priority(self):
         from botend.services.ptr_mplus_atlas.localization import translate_current
         data = self.dungeon.client_data
@@ -298,7 +329,8 @@ class PtrMplusAtlasTests(TestCase):
     def test_monitor_uses_existing_discovery_client_for_atlas(self):
         monitor = PtrMplusMonitor(None, Mock())
         prefix = 'botend.controller.plugins.portal.PtrMplusMonitor.'
-        with (patch(prefix + 'sync_ptr_mplus', return_value={'enabled': True, 'zone_id': 64}),
+        with (patch.object(monitor, '_wcl_graphql', return_value=None),
+              patch(prefix + 'sync_ptr_mplus', return_value={'enabled': True, 'zone_id': 64}),
               patch(prefix + 'publish_ptr_mplus_snapshots', return_value={}),
               patch(prefix + 'refresh_discovered', return_value={'inserted': 1}) as refresh):
             self.assertTrue(monitor.scan())

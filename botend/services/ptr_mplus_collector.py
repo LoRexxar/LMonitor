@@ -106,7 +106,9 @@ def _fight_defaults(raw, config, report_start, region):
     start, end = numeric(raw.get('startTime')), numeric(raw.get('endTime'))
     if start is None or start < 0:
         raise ValueError('invalid_fight_start')
-    timer = DEFAULT_PTR_DUNGEON_TIMERS.get(str(encounter), {})
+    timer = (config.dungeon_timers_json or DEFAULT_PTR_DUNGEON_TIMERS).get(str(encounter))
+    if not isinstance(timer, dict):
+        timer = {}
     return dict(zone_id=config.zone_id, encounter_id=encounter, keystone_level=level,
                 dungeon_name=(timer.get('name_zh') or _text(raw.get('name')))[:120],
                 keystone_time_ms=elapsed, par_time_ms=par, keystone_bonus=bonus, is_timed=True,

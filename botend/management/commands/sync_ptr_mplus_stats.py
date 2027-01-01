@@ -12,7 +12,7 @@ from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, mon
 from botend.services.ptr_mplus_collector import DISCOVERY_MAX_PAGES, sync_ptr_mplus
 from botend.services.ptr_mplus_items import list_pending_ptr_item_icons, sync_ptr_mplus_items
 from botend.services.ptr_mplus_selection import (
-    DEFAULT_PTR_DUNGEON_TIMERS, get_ptr_mplus_config, select_all_spec_samples_from_db,
+    DEFAULT_PTR_DUNGEON_TIMERS, DEFAULT_PTR_ZONE_ID, get_ptr_mplus_config, select_all_spec_samples_from_db,
     sync_timers_from_challenge_mode_csv,
 )
 from botend.services.ptr_mplus_spec_stats import publish_ptr_mplus_snapshots
@@ -102,6 +102,8 @@ class Command(BaseCommand):
             # 离线重算和同步发布都与自动任务共用租约。
             try:
                 with (monitor_task_execution('PtrMplusMonitor') if registered else nullcontext()):
+                    if sync_timers and get_ptr_mplus_config(persist=False).zone_id != DEFAULT_PTR_ZONE_ID:
+                        raise CommandError('历史八本限时命令不适用当前赛季，请使用图鉴自动同步或后台手动设置')
                     if options['timers_csv']:
                         try:
                             result['timers_changed'] = sync_timers_from_challenge_mode_csv(options['timers_csv'])

@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 
-from .observations import ZONE
 from .wcl import SampleUnavailable, report_query
 
 # 同构建光环记录已按真实控制类型核对。夹带伤害的法术仍可提供落地光环证据，
@@ -53,7 +52,7 @@ def fetch_control(client, sample):
     variables = dict(code=sample.report_code, id=sample.fight_id, expr=CONTROL_EXPR, start=None, end=None)
     report = report_query(client, CONTROL_QUERY, variables)
     fights = report.get('fights') or []
-    if ((report.get('zone') or {}).get('id') != ZONE or len(fights) != 1 or fights[0]['id'] != sample.fight_id
+    if ((report.get('zone') or {}).get('id') != sample.dungeon.build.zone_id or len(fights) != 1 or fights[0]['id'] != sample.fight_id
             or fights[0]['encounterID'] != sample.dungeon.encounter_id):
         raise SampleUnavailable('补证区域、场次或副本与已入库样本不一致')
     fight = fights[0]

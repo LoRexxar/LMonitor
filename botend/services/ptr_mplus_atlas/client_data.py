@@ -216,8 +216,9 @@ def include_links(boss, build, texts=None):
     boss['spells'] = sorted({s['spell'] for s in boss['sections'] if s['spell']})
 
 
-def map_data(db2, source, images, *, prepare=None):
-    challenges = index(rows(source / 'MapChallengeMode.csv'), 'MapID')
+def map_data(db2, source, images, *, prepare=None, rotation=None):
+    selected = {row['encounter']: row for row in rotation['maps']} if rotation else {}
+    challenges = index(rows(source / 'MapChallengeMode.csv'), 'ID' if selected else 'MapID')
     instances = index(rows(db2 / 'JournalInstance.csv'), 'MapID')
     floors = index(rows(source / 'UiMapGroupMember.csv'), 'UiMapID')
     arts = index((r for r in rows(source / 'UiMapXMapArt.csv') if r['PhaseID'] == '0'), 'UiMapID')
@@ -228,8 +229,12 @@ def map_data(db2, source, images, *, prepare=None):
         if row['LayerIndex'] == '0':
             tiles[int(row['UiMapArtID'])][int(row['ColIndex']), int(row['RowIndex'])] = row['FileDataID']
     output = {}
-    for encounter, map_id in MAPS.items():
-        instance, challenge = instances[map_id], challenges[map_id]
+    maps = {key: row['map'] for key, row in selected.items()} or MAPS
+    for encounter, map_id in maps.items():
+        instance = instances[map_id]
+        challenge = challenges[selected[encounter]['challenge'] if selected else map_id]
+        if int(challenge['MapID']) != map_id or not 0 < int(challenge['CriteriaCount_0']) <= 2147483:
+            raise ValueError('挑战模式地图或限时不符')
         fid = int(instance['ButtonSmallFileDataID'])
         icon = source / f'{fid}.blp'
         if prepare and fid:

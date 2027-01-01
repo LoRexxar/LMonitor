@@ -22,7 +22,6 @@ from botend.services import journal_ptr_season as season
 from botend.services.wow_instance_changes import BUILD
 from botend.services.wow_instance_spell_text import clean, is_section_title, is_translated_chinese
 from botend.services.ptr_mplus_collector import PtrWclClient
-from botend.services.ptr_mplus_selection import sync_timers_from_challenge_mode_csv
 from .client_data import (ALERT_KEYS, JOURNAL_NPC_NAMES, build_sources, canonical, creature_data,
                           enemy_forces, include_links, map_data, related_description, skill_sections, spell_data, spell_key)
 from .portraits import load_portraits
@@ -35,15 +34,14 @@ from .wcl import SampleUnavailable, fetch_report
 
 PUBLIC_SAMPLE_LIMIT = 5
 MIN_KEYSTONE_LEVEL = 15
-DAILY_FIGHTS = 2 * len(MAPS) * PUBLIC_SAMPLE_LIMIT
 ROLES = ('boss', 'summon', 'enemy', 'unknown')
 
 
 def ptr_builds():
     # 初版图鉴未记来源字段。明确标为其他产品的记录不得参与展示、迁移或清理。
-    return PtrAtlasBuild.objects.filter(zone_id=ZONE).filter(
+    return PtrAtlasBuild.objects.exclude(sources__has_key='archived').filter(
         Q(sources__branch='ptr', sources__product='wowxptr') |
-        (~Q(sources__has_key='branch') & ~Q(sources__has_key='product')))
+        (Q(zone_id=ZONE) & ~Q(sources__has_key='branch') & ~Q(sources__has_key='product')))
 
 
 def current_build():
@@ -315,10 +313,10 @@ def materialize(client_data, unit_list, runs, controls, totals=None):
     return public_evidence(dict(projection, runs=runs, units=unit_list, controls=controls, spells=spells))
 
 
-def known_teams():
+def known_teams(build):
     teams = defaultdict(list)
     for code, fid, name, realm in PtrMplusSample.objects.filter(
-            fight__zone_id=ZONE, fight__encounter_id__in=MAPS,
+            fight__zone_id=build.zone_id, fight__encounter_id__in=build.dungeons.values('encounter_id'),
             fight__keystone_level__gte=MIN_KEYSTONE_LEVEL).values_list(
                 'fight__report_code', 'fight__fight_id', 'character_name', 'realm').iterator():
         teams[code, fid].append((name, realm))
@@ -533,8 +531,9 @@ def refresh_journal(version=None, db2=None, assets=None):
     return result
 
 
-def prepare_sample(report, dungeon_data, *, digest=None, player_roles=None):
-    evidence = fight_evidence(report)
+def prepare_sample(report, dungeon_data, *, digest=None, player_roles=None, zone=ZONE):
+    maps = {dungeon_data['encounter']: dungeon_data['id']} if dungeon_data.get('encounter') else MAPS
+    evidence = fight_evidence(report, zone, maps)
     if not evidence:
         return None
     if evidence['map_id'] != dungeon_data['id']:
@@ -544,18 +543,19 @@ def prepare_sample(report, dungeon_data, *, digest=None, player_roles=None):
     evidence['source'] = 'cache' if digest else 'wcl'
     if player_roles is None:
         player_roles = dict(PtrMplusSample.objects.filter(
-            fight__report_code=evidence['code'], fight__fight_id=evidence['fight'], fight__zone_id=ZONE,
+            fight__report_code=evidence['code'], fight__fight_id=evidence['fight'], fight__zone_id=zone,
             fight__encounter_id=report['fight']['encounterID']).values_list('actor_id', 'role'))
     return evidence, collect_observations(report, dungeon_data, player_roles)
 
 
-def cached_runs(paths, maps):
+def cached_runs(paths, maps, zone=ZONE):
     result = defaultdict(list)
     summary = Counter()
+    encounters = {v['encounter']: k for k, v in maps.items() if 'encounter' in v} or MAPS
     for path in paths:
         raw = path.read_bytes()
         report = json.loads(raw)
-        evidence = fight_evidence(report)
+        evidence = fight_evidence(report, zone, encounters)
         if not evidence:
             summary['incomplete'] += 1
             continue
@@ -563,7 +563,7 @@ def cached_runs(paths, maps):
         if any(duplicate_run(old, evidence) for old, _ in result[map_id]):
             summary['duplicate'] += 1
             continue
-        sample = prepare_sample(report, maps[map_id], digest=hashlib.sha256(raw).hexdigest())
+        sample = prepare_sample(report, maps[map_id], digest=hashlib.sha256(raw).hexdigest(), zone=zone)
         result[map_id].append(sample)
         summary['selected'] += 1
     return result, summary
@@ -629,22 +629,28 @@ def carry_samples(dungeon, previous):
             other.save(update_fields=['evidence', 'observations'])
 
 
-def import_client(version, db2, assets, paths, *, follow=False):
+def import_client(version, db2, assets, paths, *, follow=False, rotation=None):
     if not BUILD.fullmatch(version):
         raise ValueError('需要完整 PTR 构建号')
     sources = build_sources(version, db2, assets)
     images = {}
-    maps = map_data(db2, assets, images)
-    release = published_journal(version)
+    active = current_build()
+    if not rotation and active:
+        rotation = active.sources.get('rotation')
+    zone = rotation['zone'] if rotation else ZONE
+    if rotation:
+        sources.update(rotation=rotation, zone=zone)
+    maps = map_data(db2, assets, images, rotation=rotation)
+    release = published_journal(version) if set(maps) == set(MAPS.values()) else None
     catalog = journal_catalog(release, version) if release else {}
     if release:
         sources['journal_release'] = release.pk
-    if follow and (set(maps) != set(MAPS.values()) or any(not d['journal'] or not any(
+    if follow and (not maps or any(not d['journal'] or not any(
             f['image'] for f in d['floors']) for d in maps.values())):
         raise ValueError('轮换地图、底图或遭遇不完整')
-    imported, summary = cached_runs(paths, maps)
+    imported, summary = cached_runs(paths, maps, zone)
     # 编译每个构建一次，避免为各副本反复扫描完整客户端法术表。
-    scope = ptr_builds()
+    scope = ptr_builds().filter(zone_id=zone)
     old_dungeons = PtrAtlasDungeon.objects.filter(build__in=scope)
     observations = defaultdict(list)
     for row in PtrAtlasSample.objects.filter(dungeon__in=old_dungeons).values_list(
@@ -663,19 +669,42 @@ def import_client(version, db2, assets, paths, *, follow=False):
            db2, assets, version, images)
     official_text(version, combined['spells'])
     with transaction.atomic():
+        live = ptr_builds().select_for_update().only('version', 'released_at', 'zone_id').order_by('-released_at', '-version').first()
+        if ((live and (live.pk, live.zone_id)) != (active and (active.pk, active.zone_id))
+                or (live and tuple(map(int, live.pk.split('.'))) > tuple(map(int, version.split('.'))))):
+            raise ValueError('图鉴来源已变化或版本倒退')
         old_builds = sorted(scope.select_for_update().defer('sources'), key=lambda b: (b.released_at, b.pk))
         if release and JournalState.objects.select_for_update().get(pk='wow-zhCN').active_release_id != release.pk:
             raise ValueError('手册已变化，请重试')
         if follow:
-            from .follow import latest
-            if latest() != version or any(b.pk == version for b in old_builds):
+            from .follow import latest, order
+            pending = latest()
+            if ((pending != version and (not live or live.pk != version or (pending and order(pending) > order(version))))
+                    or any(b.pk == version for b in old_builds)):
                 raise ValueError('构建已变化，请重试')
+        if live and zone != live.zone_id:
+            if old_builds or not follow:
+                raise ValueError('拒绝复用历史赛季')
+            # WCL 可能在 DB2 切换后才开放新区。旧记录用带区号的归档键，真实版本仍在来源中。
+            archive = live
+            if live.pk == version:
+                archive = PtrAtlasBuild.objects.create(
+                    version=f'{version}@{live.zone_id}', zone_id=live.zone_id, released_at=live.released_at,
+                    translations=live.translations, last_scan_at=live.last_scan_at)
+                live.dungeons.update(build=archive)
+                PtrAtlasAttempt.objects.filter(build=live).update(build=archive)
+                retained_sources = {k: v for k, v in active.sources.items() if k == 'remedies'}
+                PtrAtlasBuild.objects.filter(pk=live.pk).update(
+                    zone_id=zone, last_scan_at=None, sources=retained_sources)
+            archive.sources = dict(active.sources, archived=True, build=live.pk)
+            archive.save(update_fields=['sources'])
         if any(tuple(map(int, b.pk.split('.'))) > tuple(map(int, version.split('.'))) for b in old_builds):
             raise ValueError('禁止回滚当前怪物库')
         build, created = PtrAtlasBuild.objects.select_for_update().get_or_create(
-            version=version, defaults=dict(zone_id=ZONE, released_at=parse_datetime(sources['released_at'])),
+            version=version, defaults=dict(zone_id=zone, released_at=parse_datetime(sources['released_at'])),
         )
-        if not created and not any(b.pk == version for b in old_builds):
+        if not created and not any(b.pk == version for b in old_builds) and not (
+                live and live.pk == version and live.zone_id != zone):
             raise ValueError('当前构建不属于 PTR 图鉴')
         if old_dungeons.exclude(map_id__in=maps).exists():
             raise ValueError('缺少已有副本，取消迁移')
@@ -683,6 +712,11 @@ def import_client(version, db2, assets, paths, *, follow=False):
             build.translations.update(old_build.translations)
         if created and old_builds:
             build.last_scan_at = old_builds[-1].last_scan_at
+        if rotation:
+            sources['timer_sync'] = True
+        for key in ('remedies', 'translation_after'):
+            if key in build.sources:
+                sources[key] = build.sources[key]
         build.save(update_fields=['translations', 'last_scan_at'])
         retained = {}
         for map_id, data in maps.items():
@@ -750,29 +784,29 @@ def import_client(version, db2, assets, paths, *, follow=False):
             for evidence, record in imported[map_id]:
                 if store_sample(dungeon, evidence, record):
                     summary['inserted'] += 1
-        summary['backfilled'] = 0 if follow else backfill(build, known_teams())
+        summary['backfilled'] = 0 if follow else backfill(build, known_teams(build))
         for dungeon in build.dungeons.all():
             project_dungeon(dungeon, retained.get(dungeon.map_id))
         PtrAtlasAttempt.objects.filter(build__in=old_builds).exclude(build=build).update(build=build)
         scope.filter(pk__in=[b.pk for b in old_builds]).exclude(pk=build.pk).delete()
         PtrAtlasAsset.objects.bulk_create(list(asset_rows(images)), ignore_conflicts=True)
-        timers_csv = assets / 'MapChallengeMode.csv'
-        if not follow and timers_csv.is_file():
-            summary['timers_changed'] = sync_timers_from_challenge_mode_csv(timers_csv)
-        if build.sources != sources:
-            build.sources = sources
+        from .rotation import sync_timers
+        changed = build.sources != sources
+        build.sources = sources
+        summary['timers_changed'] = sync_timers(build, maps.values(), active)
+        if changed:
             build.save(update_fields=['sources', 'updated_at'])
     return dict(summary, inserted=summary['inserted'], floors=sum(len(data['floors']) for data in maps.values()))
 
 
 def add_report(build, report, team=None):
-    evidence = fight_evidence(report)
+    evidence = fight_evidence(report, build.zone_id, dict(build.dungeons.values_list("encounter_id", "map_id")))
     if not evidence:
         return 'incomplete'
     with transaction.atomic():
         build = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
         dungeon = PtrAtlasDungeon.objects.get(build=build, map_id=evidence['map_id'])
-        evidence, result = prepare_sample(report, dungeon.client_data)
+        evidence, result = prepare_sample(report, dungeon.client_data, zone=build.zone_id)
         if not evidence['players']:
             evidence['players'] = team or []
         if evidence['level'] < MIN_KEYSTONE_LEVEL or not evidence['players']:
@@ -796,16 +830,18 @@ def claim_candidate(build, candidate, now):
         return row
 
 
-def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS, daily=False):
+def refresh_discovered(*, client=None, version=None, max_fights=None, daily=False):
     build = current_build()
     if not build:
         return {'reason': '未初始化', 'attempted': 0, 'inserted': 0}
+    if max_fights is None:
+        max_fights = 2 * build.dungeons.count() * PUBLIC_SAMPLE_LIMIT
     if daily:
         now = timezone.now()
         if not PtrAtlasBuild.objects.filter(Q(last_scan_at__isnull=True) | Q(last_scan_at__lte=now-timedelta(days=1)),
                                             pk=build.pk).update(last_scan_at=now):
             return {'reason': '今日已更新', 'attempted': 0, 'inserted': 0}
-    teams = known_teams()
+    teams = known_teams(build)
     with transaction.atomic():
         build = PtrAtlasBuild.objects.select_for_update().get(pk=build.pk)
         filled = backfill(build, teams)
@@ -822,7 +858,7 @@ def refresh_discovered(*, client=None, version=None, max_fights=DAILY_FIGHTS, da
 def auto_control(build, client=None):
     targets = [(r['code'], r['fight']) for projection in build.dungeons.values_list('projection', flat=True)
                for r in reversed(projection.get('runs', [])) if not r.get('control_sampled')]
-    return supplement_control(targets[:PUBLIC_SAMPLE_LIMIT * len(MAPS)], client=client, version=build.version)
+    return supplement_control(targets[:PUBLIC_SAMPLE_LIMIT * build.dungeons.count()], client=client, version=build.version)
 
 
 def discover(build, teams, client, max_fights):
@@ -837,11 +873,11 @@ def discover(build, teams, client, max_fights):
     )
     query = PtrMplusFight.objects.filter(
         zone_id=build.zone_id, keystone_level__gte=MIN_KEYSTONE_LEVEL,
-        encounter_id__in=MAPS,
+        encounter_id__in=build.dungeons.values('encounter_id'),
     ).exclude(Exists(known)).exclude(Exists(waiting)).order_by('-fight_started_at', '-report_code', '-fight_id')
     selected = {d.encounter_id: selected_samples(d) for d in build.dungeons.all()}
     windows = defaultdict(list)
-    for candidate in query.only('report_code', 'fight_id', 'fight_started_at', 'encounter_id').iterator():
+    for candidate in query.only('zone_id', 'report_code', 'fight_id', 'fight_started_at', 'encounter_id').iterator():
         key = candidate.encounter_id
         if key in selected:
             windows[key].append(candidate)
@@ -965,7 +1001,7 @@ def refresh_targeting(client=None):
             if sample.pk in completed:
                 result['skipped'] += 1
                 continue
-            candidate = PtrMplusFight.objects.filter(zone_id=ZONE, encounter_id=dungeon.encounter_id,
+            candidate = PtrMplusFight.objects.filter(zone_id=build.zone_id, encounter_id=dungeon.encounter_id,
                 report_code=sample.report_code, fight_id=sample.fight_id).first()
             roles = dict(candidate.samples.values_list('actor_id', 'role')) if candidate else {}
             if Counter(roles.values()) != Counter(tank=1, healer=1, dps=3):

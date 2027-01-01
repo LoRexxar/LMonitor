@@ -51,7 +51,7 @@ def school_purge(evidence, misc, schools):
     return kinds
 
 
-def classify(spell):
+def classify(spell, actions=ACTIONS):
     evidence = spell.get('assessment') or {}
     sources = evidence.get('sources', {})
     misc = sources.get('SpellMisc', {})
@@ -78,7 +78,7 @@ def classify(spell):
         attr4 = LEGACY_ATTR4.get(misc.get('id'))
     schools = school_purge(evidence, misc, spell.get('school')) if rows else set()
     matches = []
-    for index, action in enumerate(ACTIONS):
+    for index, action in enumerate(actions):
         if action['target'] == '敌方':
             if dispel not in action['kinds']:
                 continue
@@ -97,9 +97,13 @@ def classify(spell):
                 no_steal=bool(attr4 is not None and attr4 & NO_STEAL))
 
 
-def annotate_atlas(projection):
+def annotate_atlas(projection, catalog=None):
     # 不改动持久化快照。具体 NPC、场次及波次的光环方向由当前范围的记录决定。
-    images = section_icon_urls({'icon': fid} for fid in ICON_FILES.values())
-    projection['remedies'] = dict(CATALOG, icons={sid: images[fid] for sid, fid in ICON_FILES.items() if fid in images})
+    if catalog is None:
+        catalog = dict(CATALOG, icons=ICON_FILES)
+    icons = catalog['icons']
+    images = section_icon_urls({'icon': fid} for fid in icons.values())
+    projection['remedies'] = dict(CATALOG, version=catalog['version'], actions=catalog['actions'],
+                                  icons={sid: images[fid] for sid, fid in icons.items() if fid in images})
     for spell in projection.get('spells', {}).values():
-        spell['remedy'] = classify(spell)
+        spell['remedy'] = classify(spell, catalog['actions'])

@@ -3,6 +3,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timezone as utc_timezone
 
+from django.db import transaction
 from django import forms
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
@@ -15,7 +16,7 @@ from botend.dashboard.ptr_spotlight import BeijingDateTimeField
 from botend.models import MonitorTask, MonitorTaskLeaseLost, PtrMplusConfig, PtrMplusFight, PtrMplusSample
 from botend.portal.ptr_mplus import snapshot_timestamp
 from botend.services.monitor_task_execution import MonitorTaskAdmissionBusy, monitor_task_execution
-from botend.services.ptr_mplus_selection import DEFAULT_PTR_DUNGEON_TIMERS, dungeon_par_time_ms, get_ptr_mplus_config
+from botend.services.ptr_mplus_selection import DEFAULT_PTR_DUNGEON_TIMERS, DEFAULT_PTR_ZONE_ID, dungeon_par_time_ms, get_ptr_mplus_config
 from botend.services.ptr_spotlight import SPOTLIGHT_TIMEZONE
 
 
@@ -46,7 +47,12 @@ class PtrMplusConfigForm(forms.Form):
         super().__init__(data, initial=initial)
         self.timer_rows = []
         self.timers = dict(config.dungeon_timers_json or {})
-        for encounter, default in DEFAULT_PTR_DUNGEON_TIMERS.items():
+        for encounter, row in (self.timers or DEFAULT_PTR_DUNGEON_TIMERS).items():
+            default = dict(DEFAULT_PTR_DUNGEON_TIMERS.get(encounter, {}))
+            if isinstance(row, dict):
+                default.update(row)
+            default.setdefault('name_zh', encounter)
+            default.setdefault('par_time_ms', 0)
             field = f'par_time_seconds_{encounter}'
             self.fields[field] = forms.IntegerField(
                 label=f'{default["name_zh"]}限时（秒）', min_value=1, max_value=2147483,
@@ -61,7 +67,12 @@ class PtrMplusConfigForm(forms.Form):
             self.timers[encounter] = dict(
                 default, **(saved if isinstance(saved, dict) else {}),
             )
-            self.timers[encounter]['par_time_ms'] = self.cleaned_data[field.name] * 1000
+            timer = self.timers[encounter]
+            milliseconds = self.cleaned_data[field.name] * 1000
+            if milliseconds != dungeon_par_time_ms(encounter, {encounter: saved}):
+                timer['manual'] = milliseconds != timer.get('source_ms', DEFAULT_PTR_DUNGEON_TIMERS.get(
+                    encounter, {}).get('par_time_ms'))
+            timer['par_time_ms'] = milliseconds
         return PtrMplusConfig.objects.update_or_create(pk=1, defaults=dict(values, dungeon_timers_json=self.timers))[0]
 
 
@@ -109,12 +120,20 @@ class PtrMplusConfigView(DashboardPermissionRequiredMixin, View):
         config = get_ptr_mplus_config(persist=False)
         if action != 'save':
             return _render(request, config, PtrMplusConfigForm(config), status=400)
+        with transaction.atomic():
+            config = PtrMplusConfig.objects.select_for_update().filter(pk=1).first() or config
+            return self.save_config(request, config)
+
+    def save_config(self, request, config):
         data = request.POST.copy()
         if data.get('clear_cutoff') == '1':
             data['cutoff_at'] = ''
         form = PtrMplusConfigForm(config, data)
         if not form.is_valid():
             return _render(request, config, form, status=400)
+        if data.get('timer_zone', str(DEFAULT_PTR_ZONE_ID)) != str(config.zone_id):
+            form.add_error(None, '轮换已更新，请刷新后重新填写。')
+            return _render(request, config, form, status=409)
         form.save()
         messages.success(request, '已保存采集与限时配置。')
         return redirect('dashboard_ptr_mplus_config')

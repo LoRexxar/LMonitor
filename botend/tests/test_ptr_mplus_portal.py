@@ -230,6 +230,7 @@ class PtrMplusPortalTests(TestCase):
                       min_item_level=380, sample_cap_per_spec=24, decay_factor=0.75, decay_cap_days=5,
                       cutoff_at='2027-01-21T07:45')
         fields.update({f'par_time_seconds_{eid}': 1801 for eid in DEFAULT_PTR_DUNGEON_TIMERS})
+        self.assertEqual(self.client.post(CONFIG, dict(fields, timer_zone='99')).status_code, 409)
         with django_timezone.override('America/Los_Angeles'):
             self.assertRedirects(self.client.post(CONFIG, fields), CONFIG, fetch_redirect_response=False)
             self.assertContains(self.client.get(CONFIG), '2027-01-21T07:45')

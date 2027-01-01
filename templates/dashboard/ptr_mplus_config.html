@@ -16,7 +16,7 @@
     <main class="ptr-shell ptr-config-shell">
         <header class="ptr-panel ptr-hero">
             <div>
-                <span class="ptr-branch">12.2 PTR</span>
+                <span class="ptr-branch">PTR</span>
                 <h1>大秘境统计配置</h1>
                 <p>管理测试服采集范围、选样和副本限时。</p>
             </div>
@@ -45,6 +45,7 @@
         <form method="post" class="ptr-config-form">
             {% csrf_token %}
             <input type="hidden" name="action" value="save">
+            <input type="hidden" name="timer_zone" value="{{ config.zone_id }}">
             {{ form.non_field_errors }}
             <section class="ptr-panel ptr-section" aria-labelledby="ptr-settings-title">
                 <div class="ptr-section-head"><h2 id="ptr-settings-title">采集与选样规则</h2></div>
@@ -65,7 +66,7 @@
                 </div>
             </section>
             <section class="ptr-panel ptr-section" aria-labelledby="ptr-timer-title">
-                <div class="ptr-section-head"><h2 id="ptr-timer-title">副本限时基准</h2><p>按秒填写</p></div>
+                <div class="ptr-section-head"><h2 id="ptr-timer-title">副本限时基准</h2><p>按秒填写，改回客户端限时恢复自动同步</p></div>
                 <div class="ptr-table-wrap" role="region" aria-label="八个副本的限时秒数" tabindex="0">
                     <table class="ptr-table ptr-config-table">
                         <thead><tr><th scope="col">副本</th><th scope="col">场次 ID</th><th scope="col">限时（秒）</th></tr></thead>
@@ -74,7 +75,7 @@
                             <tr>
                                 <th scope="row"><label for="{{ field.id_for_label }}">{{ dungeon.name_zh }}</label><small>{{ dungeon.name_en }}</small></th>
                                 <td>{{ encounter }}</td>
-                                <td>{{ field }}{{ field.errors }}</td>
+                                <td>{{ field }}{{ field.errors }}{% if dungeon.source_ms %}<small>客户端 {% widthratio dungeon.source_ms 1000 1 %} 秒{% if dungeon.manual %} · 手动覆盖{% endif %}</small>{% endif %}</td>
                             </tr>
                         {% endfor %}
                         </tbody>

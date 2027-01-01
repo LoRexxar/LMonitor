@@ -211,7 +211,9 @@ class AtlasAssetsTests(TestCase):
                     follow_ptr()
                 self.assertEqual(current_build().pk, old.pk)
                 self.bad = None
-                self.assertTrue(follow_ptr()['upgraded'])
+                with patch('botend.services.ptr_mplus_atlas.rotation.discover_rotation', side_effect=ValueError):
+                    upgraded = follow_ptr(client=MagicMock())
+                    self.assertTrue(upgraded['upgraded'] and upgraded['rotation_retry'])
                 self.assertEqual(load.call_count, len(client.VERIFIED_TABLES))
             active = current_build()
             self.assertEqual((active.pk, active.last_scan_at), (new, START))
@@ -260,6 +262,67 @@ class AtlasAssetsTests(TestCase):
             self.assertEqual(measured(view), projected['units'])
             self.assertTrue(follow_ptr()['unchanged'])
             self.assertFalse(self.calls)
+
+    def test_late_new_zone_archives_current_samples_and_switches_timers(self):
+        from botend.models import PtrAtlasAttempt
+        from botend.services.ptr_mplus_atlas.storage import current_build, add_report
+        from botend.services.ptr_mplus_atlas.follow import follow_ptr
+        from botend.services.ptr_mplus_collector import _fight_defaults
+        from botend.services.ptr_mplus_atlas.rotation import sync_timers
+        from botend.dashboard.ptr_mplus_config import PtrMplusConfigForm
+
+        self.prepare()
+        run = report(encounter=63062, events=[event('cast', 123)])
+        path = self.db2 / 'fight.json'
+        path.write_text(json.dumps(run))
+        import_client(BUILD, self.db2, self.out, [path])
+        before = PtrAtlasSample.objects.get()
+        active = current_build()
+        attempt = PtrAtlasAttempt.objects.create(build=active, report_code=run['code'], fight_id=3, status='inserted')
+        config = PtrMplusConfig.objects.get()
+        config.last_report_watermark_ms = 999
+        config.save()
+        plan = dict(zone=81, display=42, name='Mythic+ Season 4 (PTR)', season=4, expansion=11,
+                    maps=[dict(encounter=901, challenge=3062, map=3062, name_en='New')])
+        with patch('botend.services.ptr_mplus_atlas.rotation.discover_rotation', return_value=plan), patch(
+                'botend.services.ptr_mplus_atlas.follow.prepare', return_value=(self.db2, self.out)):
+            with patch('botend.services.ptr_mplus_atlas.rotation.sync_timers', side_effect=ValueError('冲突')):
+                with self.assertRaisesRegex(ValueError, '冲突'):
+                    follow_ptr(client=MagicMock())
+            self.assertEqual(current_build().zone_id, 64)
+            self.assertEqual(PtrAtlasSample.objects.get().dungeon.build_id, BUILD)
+            self.assertTrue(follow_ptr(client=MagicMock())['upgraded'])
+            self.assertTrue(follow_ptr(client=MagicMock())['unchanged'])
+        current = current_build()
+        config.refresh_from_db()
+        self.assertEqual((current.zone_id, config.zone_id, config.last_report_watermark_ms), (81, 81, None))
+        self.assertEqual(current.dungeons.get().encounter_id, 901)
+        self.assertFalse(current.dungeons.get().samples.exists())
+        attempt.refresh_from_db()
+        before.refresh_from_db()
+        self.assertEqual(before.dungeon.build_id, attempt.build_id)
+        self.assertTrue(attempt.build.sources['archived'])
+        self.assertEqual(attempt.build.sources['build'], BUILD)
+        self.assertEqual(list(config.dungeon_timers_json), ['901'])
+        self.assertEqual([r[0] for r in PtrMplusConfigForm(config).timer_rows], ['901'])
+        with self.assertRaises(ValueError):
+            add_report(current, run)
+        new = dict(run, zone=81, fight=dict(run['fight'], encounterID=901))
+        self.assertEqual(add_report(current, new, ['1', '2', '3', '4', '5']), 'inserted')
+        fight = dict(new['fight'], keystoneTime=60001, keystoneBonus=0)
+        self.assertIsNone(_fight_defaults(fight, config, 100000, 'us'))
+        data = current.dungeons.get().client_data
+        data['timer'] = 61
+        self.assertTrue(sync_timers(current, [data], current))
+        config.refresh_from_db()
+        self.assertEqual(_fight_defaults(fight, config, 100000, 'us')['par_time_ms'], 61000)
+        config.dungeon_timers_json['901']['par_time_ms'] = 51000
+        config.save()
+        data['timer'] = 62
+        self.assertTrue(sync_timers(current, [data], current))
+        self.assertFalse(sync_timers(current, [data], current))
+        config.refresh_from_db()
+        self.assertEqual(config.dungeon_timers_json['901']['par_time_ms'], 51000)
 
     def test_published_section_fills_db2_placeholders_only(self):
         from botend.services.ptr_mplus_atlas.storage import combine_journal
