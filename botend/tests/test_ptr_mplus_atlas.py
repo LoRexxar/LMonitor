@@ -164,6 +164,28 @@ class PtrMplusAtlasTests(TestCase):
                        [apply, event('cast', 10, sourceInstance=1), event('cast', 10, sourceInstance=2), own]):
             self.assertFalse(rows(events))
 
+    def test_pattern_periodic_tail_needs_its_own_wave_anchor(self):
+        pulls = [dict(id=i, encounterID=0, kill=True, startTime=t, endTime=t + 7000)
+                 for i, t in enumerate((1000, 8000), 1)]
+        roles = {1: 'tank', 2: 'healer', 3: 'dps', 4: 'dps', 5: 'dps'}
+        start = event('cast', 266265, sourceInstance=4, target=2)
+        ticks = [dict(event('damage', 266265, sourceInstance=4, target=2, tick=True), timestamp=t)
+                 for t in (9000, 10497, 11999, 13499)]
+        for anchor in (None, 5, 4):
+            events = [start]
+            if anchor:
+                events.append(dict(event('cast', 42, sourceInstance=anchor), timestamp=8100))
+            src = report(pulls=pulls, events=events + ticks)
+            src['full_events'] = True
+            _, obs = prepare_sample(src, self.dungeon.client_data, player_roles=roles)
+            rows = [r for r in obs['patterns'] if r['wave'] == 2 and r['spell'] == 266265]
+            if anchor == 4:
+                self.assertEqual(rows[0]['ticks'], [[3, 1497, 1502]])
+                self.assertEqual(rows[0]['roles']['tick'], [0, 4])
+            else:
+                self.assertEqual(obs['review']['counts']['unassigned'], 4)
+                self.assertEqual(rows, [])
+
     def test_pattern_separate_channels_and_timings(self):
         src = report(pulls=[dict(id=1, encounterID=0, kill=True, startTime=1000, endTime=12000)],
                      events=[event('cast', 45), event('damage', 45, target=2), event('applydebuff', 45),

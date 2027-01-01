@@ -50,7 +50,8 @@ class Patterns:
             self.casts[dst].append((ts, wave, (src[0], e.get('sourceInstance')), npc, sid, e.get('isAoE')))
         if not wave:
             return
-        if kind == 'interrupt' and victim and e.get('extraAbilityGameID') and e.get('targetInstance'):
+        if (kind == 'interrupt' and victim and e.get('extraAbilityGameID') and e.get('targetInstance')
+                and wave in self.review.memberships.get(dst, ())):
             self.times[wave, victim, dst, e['extraAbilityGameID']].append((ts, kind))
         if not npc or not sid or sid <= 1:
             return
@@ -59,6 +60,9 @@ class Patterns:
         self.instances[wave, npc].add(src)
         if not e.get('sourceInstance'):
             self.instances[wave, npc].add(None)
+            return
+        # 竞争实例仍参与排除。落入下波时间窗的拖尾，不能替代本实例的波次锚点。
+        if wave not in self.review.memberships.get(src, ()):
             return
         if kind in ('begincast', 'cast'):
             self.times[key].append((ts, kind))
@@ -79,9 +83,11 @@ class Patterns:
         if (not actor or not wave or self.window(e['timestamp']) != wave
                 or e.get('sourceID') not in self.party or not ability):
             return
+        if instance and wave not in self.review.memberships.get((actor, instance), ()):
+            return
         if target in self.party:
             side = 'self' if target == e['sourceID'] else 'party'
-        elif instance and wave in self.review.memberships.get((actor, instance), ()):
+        elif instance:
             side = 'enemy' if enemy_target else 'unknown'
         else:
             return
