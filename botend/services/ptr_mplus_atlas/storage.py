@@ -610,6 +610,8 @@ def import_client(version, db2, assets, paths):
                         spell[field] = text
                         spell[field + '_source'] = 'client'
             for key, spell in data['spells'].items():
+                if alias := previous.get('spells', {}).get(key, {}).get('search_alias'):
+                    spell['search_alias'] = alias
                 if not spell.get('icon'):
                     prior_icon = previous.get('spells', {}).get(key, {}).get('icon')
                     if prior_icon:

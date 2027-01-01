@@ -64,6 +64,23 @@ class InstanceTextTests(TestCase):
             db.executemany('INSERT INTO tooltip VALUES(?,?,?)', values)
         db.close()
 
+    def test_atlas_keeps_current_english_over_older_chinese(self):
+        from botend.services.ptr_mplus_atlas.localization import official_text, restore_section_names
+
+        self.index(OLD, [(104, '降低移动速度。', 'partial')])
+        self.index(BUILD, [(104, 'Reduces haste.', 'rendered'), (105, '造成伤害。', 'rendered')])
+        WowSpellSnapshot.objects.create(branch=BRANCH, locale='zhCN', snapshot_build=OLD, spell_id=104,
+                                         name_zh='旧名称')
+        WowInstanceSpellText.objects.create(branch=BRANCH, build=OLD, spell_id=104,
+            translations={'name': {'source': 'Void Ray', 'zh': '旧译名'}})
+        display, _ = text.resolve(BRANCH, BUILD, {104: 'Void Ray'})
+        self.assertEqual(display[104], dict(name='旧名称', description='降低移动速度。'))
+        spells = {'104': dict(name='Void Ray', description='Reduces haste.'), '105': {}}
+        official_text(BUILD, spells)
+        restore_section_names(BUILD, spells, {'104': dict(name='第11部分')})
+        self.assertEqual(spells['104'], dict(name='Void Ray', description='Reduces haste.'))
+        self.assertEqual(spells['105']['description'], '造成伤害。')
+
     def test_reader_merges_but_keeps_evidence(self):
         self.index(OLD, [(104, '$@spelldesc105', 'partial'), (105, '造成$s1点暗影伤害。', 'rendered')])
         reader = self.client.get(self.url)

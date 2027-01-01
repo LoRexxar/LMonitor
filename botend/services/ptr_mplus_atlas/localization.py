@@ -41,7 +41,7 @@ def restore_section_names(version, spells, client_spells):
              if is_section_title(client_spells.get(sid, {}).get('name'))}
     if not names:
         return
-    display, _ = resolve('wowxptr', version, names)
+    display, _ = resolve('wowxptr', version, names, exact_build=True)
     for sid, fields_found in display.items():
         if not fields_found.get('name'):
             continue
@@ -65,7 +65,7 @@ def official_text(version, spells):
             entry[key + '_source'] = 'client'
             entry.pop('source_text' if key == 'description' else 'original', None)
     if spells:
-        _indexes(version, set(map(int, spells)), offer)
+        _indexes(version, set(map(int, spells)), offer, exact_build=True)
 
 
 def translate_current():

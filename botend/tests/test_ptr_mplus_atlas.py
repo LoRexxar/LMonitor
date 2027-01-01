@@ -49,6 +49,68 @@ class PtrMplusAtlasTests(TestCase):
         cls.discovered = PtrMplusFight.objects.create(report_code=CODE, fight_id=3, zone_id=64, encounter_id=60725,
             keystone_level=16, is_timed=True, fight_started_at=START + timedelta(seconds=1))
 
+    def test_repair_confirmed_old_text_only(self):
+        from io import StringIO
+        from django.core.management import call_command, CommandError
+        from botend.management.commands import repair_ptr_atlas_text as command
+
+        build = self.build
+        build.sources = dict(verified_db2={'Spell.csv': 'verified'}, supplemental_db2={}, casc={})
+        build.translations = {'Void Ray': '虚空射线', 'Reduces haste.': '降低急速。'}
+        build.save()
+        dungeon = self.dungeon
+        data = dungeon.client_data
+        data['spells']['1330552'] = dict(name='熵能宝珠', description='降低移速。', name_source='client',
+                                        description_source='client', effects=[dict(trigger=101)])
+        data['spells']['101'] = dict(description='旧触发。', description_source='client')
+        data['spells']['102'] = dict(description='其他正文。', description_source='client')
+        dungeon.save()
+        store_sample(dungeon, *prepare_sample(report(events=[event('cast', 1330552)]), data))
+        project_dungeon(dungeon)
+        before = dungeon.projection
+
+        def old_index(version, ids, offer, *, exact_build):
+            self.assertTrue(exact_build)
+            if version != self.version:
+                offer(1330552, 'name', '熵能宝珠', 0)
+                offer(1330552, 'description', '降低移速。', 1)
+                offer(101, 'description', '旧触发。', 1)
+                offer(102, 'description', '其他正文。', 1)
+
+        def run(*args):
+            out = StringIO()
+            call_command('repair_ptr_atlas_text', '--build', self.version, '--db2', '.', '--assets', '.',
+                         '--old-index', '12.2.0.71269', *args, stdout=out)
+            return out.getvalue().strip().split()[-1]
+
+        raw = {1330552: dict(name='Void Ray', description='Reduces haste.', name_source='client',
+                             description_source='client'),
+               101: dict(description='每两秒触发。', description_source='client'),
+               102: dict(description='Missing translation.', description_source='client')}
+        with patch.object(command, 'build_sources', return_value=build.sources), \
+                patch.object(command, 'spell_data', return_value=raw), patch.object(command, '_indexes', old_index), \
+                patch('botend.services.ptr_mplus_atlas.localization._indexes', old_index):
+            digest = run()
+            dungeon.refresh_from_db()
+            self.assertEqual(dungeon.client_data, data)
+            build.translations['Void Ray'] = '新射线'
+            build.save()
+            with self.assertRaisesMessage(CommandError, '差分已变化'):
+                run('--apply', digest)
+            digest = run()
+            run('--apply', digest)
+            self.assertIn('未写入', run('--apply', digest))
+        dungeon.refresh_from_db()
+        self.assertEqual(dungeon.client_data['spells']['102'], data['spells']['102'])
+        spells = dungeon.projection['spells']
+        self.assertEqual(spells['1330552']['search_alias'], '熵能宝珠')
+        self.assertEqual(spells['1330552']['name'], '新射线')
+        self.assertEqual(spells['1330552']['description'], '降低急速。')
+        self.assertEqual(spells['101']['description'], '每两秒触发。')
+        self.assertEqual(dungeon.projection['units'], before['units'])
+        project_dungeon(dungeon)
+        self.assertEqual(dungeon.projection['spells'], spells)
+
     def test_enemy_attribution_and_map_points(self):
         source = report(events=[
             event('cast', 4, source=1), event('cast', 5, source=12),

@@ -65,13 +65,17 @@ def expand(sid, descriptions, seen=()):
     return clean(LINK.sub(lambda m: expand(int(m[1]), descriptions, seen + (sid,)) or '$', text))
 
 
-def _indexes(build, ids, offer):
+def _index_versions(build):
     root = _ptr_spell_name_index(build).parent
     versions = {p.name.split('.tooltips.')[0] for p in root.glob(major_version(build) + '.*.tooltips.sqlite3')}
     versions.update(p.stem for p in root.glob(major_version(build) + '.*.sqlite3') if BUILD.fullmatch(p.stem))
     versions = sorted((v for v in versions if BUILD.fullmatch(v)), key=_version, reverse=True)
     # 限制一次分片打开的文件数量。目标构建优先，另取最近的同大版本。
-    for version in dict.fromkeys([build, *versions[:2]]):
+    return dict.fromkeys([build, *versions[:2]])
+
+
+def _indexes(build, ids, offer, *, exact_build=False):
+    for version in ([build] if exact_build else _index_versions(build)):
         path = _ptr_spell_name_index(version)
         proof = None
         try:
@@ -117,7 +121,7 @@ def _version(value):
     return tuple(map(int, value.split('.')))
 
 
-def resolve(branch, build, names, *, official=None):
+def resolve(branch, build, names, *, official=None, exact_build=False):
     """返回每个字段的展示文本、可悬停的英文原文，以及当前构建的缓存记录。"""
     if branch not in BRANCHES or not BUILD.fullmatch(build or '') or not names:
         return {}, {}
@@ -138,8 +142,9 @@ def resolve(branch, build, names, *, official=None):
             best[key] = priority, value
 
     if branch == 'wowxptr':
-        _indexes(build, ids, offer)
-        data = _atlas_data(atlas_versions(build))
+        _indexes(build, ids, offer, exact_build=exact_build)
+        # 图鉴自身回填不能循环引用可能已混入旧版中文的物化数据。
+        data = {} if exact_build else _atlas_data(atlas_versions(build))
         for version in sorted(data, key=lambda v: (v == build, _version(v)), reverse=True):
             for sid in ids:
                 spell = data[version].get(str(sid), {})
@@ -151,6 +156,8 @@ def resolve(branch, build, names, *, official=None):
             for field in FIELDS:
                 offer(sid, field, fields.get(field), 4)
     cached = WowInstanceSpellText.objects.filter(branch=branch, build__startswith=prefix, spell_id__in=ids)
+    if exact_build:
+        cached = cached.filter(build=build)
     for row in sorted(cached, key=lambda r: (r.build == build, _version(r.build)), reverse=True):
         if row.build == build:
             current[row.spell_id] = row
@@ -164,6 +171,8 @@ def resolve(branch, build, names, *, official=None):
     snapshots = WowSpellSnapshot.objects.filter(branch__in=branches, snapshot_build__startswith=prefix,
         spell_id__in=ids, locale__in=['zhCN', 'enUS']).values_list(
             'spell_id', 'snapshot_build', 'name_zh', 'name', 'description', 'display_data__default')
+    if exact_build:
+        snapshots = snapshots.filter(snapshot_build=build, branch=branch)
     for sid, version, zh, name, desc, display in sorted(snapshots, key=lambda r: r[1] != build):
         display = display or {}
         for value in (zh, display.get('name_zh'), name):
@@ -175,7 +184,7 @@ def resolve(branch, build, names, *, official=None):
             offer(sid, 'name', name, 1)
     # 仅在没有任何有效名称时恢复本构建缓存的源名，绝不覆盖已经变化的真名。
     for sid, row in current.items():
-        if (sid, 'name') not in best:
+        if not exact_build and (sid, 'name') not in best:
             offer(sid, 'name', row.translations.get('name', {}).get('source'), 6)
     result = defaultdict(dict)
     for (sid, field), ((english, _), text) in best.items():

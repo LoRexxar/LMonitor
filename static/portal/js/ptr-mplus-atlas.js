@@ -637,7 +637,7 @@
         const ids = [spell.id, ...new Set((meta(spell.id).effects || []).map(effect => effect.trigger).filter(id => id && id !== spell.id))];
         return ids.find(id => {
             const info = abilityFor(unit, id);
-            const text = [id, unit.id, unit.name, unit.original, info.name, info.original, info.description, info.mechanic,
+            const text = [id, unit.id, unit.name, unit.original, info.name, info.search_alias, info.original, info.description, info.mechanic,
                 spell.id, spellName(spell), ...(unit.alias_ids || []), spell.original, info.name_original, info.description_original, unit.name_original,
                 ...(spell.sections || []).flatMap(s => [sectionLabel(s), s.body, s.section, s.invalid_link, ...s.npcs])].some(value => normalized(value).includes(query));
             if (!text || !accepts('school', v => info.school?.includes(v)) ||
