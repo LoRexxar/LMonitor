@@ -49,6 +49,30 @@ class PtrMplusAtlasTests(TestCase):
         cls.discovered = PtrMplusFight.objects.create(report_code=CODE, fight_id=3, zone_id=64, encounter_id=60725,
             keystone_level=16, is_timed=True, fight_started_at=START + timedelta(seconds=1))
 
+    def test_pattern_sample_lookup_unsorted_and_unambiguous(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from botend.services.ptr_mplus_atlas.storage import supplement_patterns
+
+        with patch('botend.services.ptr_mplus_atlas.storage.fetch_report') as fetch:
+            self.assertEqual(supplement_patterns(CODE, 3, Mock()), '非当前公开场次')
+            run = dict(code=CODE, fight=3)
+            self.dungeon.projection = {'runs': [run]}
+            self.dungeon.save(update_fields=['projection'])
+            self.dungeon.samples.create(report_code=CODE, fight_id=3, started_at=START,
+                                        observations={'patterns': []})
+            with CaptureQueriesContext(connection) as queries:
+                self.assertEqual(supplement_patterns(CODE, 3, Mock()), '已补证')
+            reads = [q['sql'] for q in queries if PtrAtlasSample._meta.db_table in q['sql']]
+            self.assertTrue(reads)
+            for sql in reads:
+                self.assertNotIn('ORDER BY', sql.upper())
+            other = PtrAtlasDungeon.objects.create(build=self.build, map_id=1195, encounter_id=161195,
+                                                   name='钢铁码头', projection={'runs': [run]})
+            other.samples.create(report_code=CODE, fight_id=3, started_at=START)
+            self.assertEqual(supplement_patterns(CODE, 3, Mock()), '场次匹配多个副本')
+            fetch.assert_not_called()
+
     def test_pattern_pairs_are_unique_and_local(self):
         from copy import deepcopy
         from botend.services.ptr_mplus_atlas.storage import supplement_patterns, review_projection

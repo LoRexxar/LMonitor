@@ -1057,14 +1057,20 @@ def supplement_patterns(code, fight, client=None, replay=None):
     build = current_build()
     if not build:
         return '未初始化'
-    sample = PtrAtlasSample.objects.select_related('dungeon').filter(
-        dungeon__build=build, report_code=code, fight_id=fight).first()
+    # 唯一约束只在副本内生效。拒绝跨副本歧义，避免 first() 对大 JSON 隐式排序。
+    try:
+        sample = PtrAtlasSample.objects.select_related('dungeon').get(
+            dungeon__build=build, report_code=code, fight_id=fight)
+    except PtrAtlasSample.DoesNotExist:
+        return '非当前公开场次'
+    except PtrAtlasSample.MultipleObjectsReturned:
+        return '场次匹配多个副本'
 
     def visible(dungeon):
         return next((r for r in dungeon.projection.get('runs', [])
                      if (r['code'], r['fight']) == (code, fight)), None)
 
-    if not sample or not visible(sample.dungeon):
+    if not visible(sample.dungeon):
         return '非当前公开场次'
     if 'patterns' in sample.observations:
         return '已补证'
