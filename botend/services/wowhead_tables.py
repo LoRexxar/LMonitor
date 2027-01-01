@@ -1,11 +1,11 @@
 """按可验证的结构恢复 Wowhead 文章表格及括注，保留单元格内容和实体。"""
 import re
 
-from bs4 import BeautifulSoup, Tag
+from bs4 import BeautifulSoup, NavigableString, Tag
 
 
 _TABLE_ANOMALY = re.compile(
-    r"</t[dh]>\s*<tr\b|\[/t[dhr]\]|\[/url\]|wh-unsupported-token|"
+    r"</t[dh]>\s*(?:<tr\b|[\[\]]\s*</tr>)|\[/t[dhr]\]|\[/url\]|wh-unsupported-token|"
     r"(?:<t(?:able|head|body|foot|r)\b[^>]*>|</t(?:r|d|h)>)[^<]*<br\b|<tr\b[^>]*>\s*<a\b", re.I,
 )
 FACTIONS = {"side_alliance": "联盟", "side_联盟": "联盟", "side_horde": "部落", "side_部落": "部落"}
@@ -122,6 +122,13 @@ def _restore_quest_note(link):
 
 def repair_wowhead_tables(soup, *, base_url="", branch="", entities=None):
     changed = _restore_cell_links(soup)
+    # 浏览器会将行尾游离文字提到表前。只去掉末格紧邻的单个孤括号。
+    for node in soup.find_all(string=re.compile(r"^\s*[\[\]]\s*$")):
+        if (type(node) is NavigableString and node.parent.name == "tr" and node.next_sibling is None
+                and node.previous_sibling and node.previous_sibling.name in ("td", "th")
+                and node.find_parent("table")):
+            node.replace_with(node.replace(node.strip(), ""))
+            changed = True
     for link in soup.select("table > a[data-wh-entity=quest]"):
         if _restore_quest_note(link):
             changed = True

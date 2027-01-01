@@ -154,6 +154,17 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         self.assertEqual(fixed, repair_wowhead_table_html(fixed))
         self.assertIn("250 × ", render_wowhead_bbcode("[currency=3316 amount=250]"))
 
+    def test_only_single_stray_bracket_after_last_table_cell(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        keep = ('<tr><td>[正文]</td>ytu</tr><tr><td>[</td>]<td>]</td></tr>'
+                '<tr><td>空</td>[]</tr><tr><td>说明</td> [注]</tr>')
+        outside = '<p>[说明]</p><tr><td>表外</td>[</tr>'
+        html = '<table><tr><td>甲</td>[</tr><tr><th>乙</th> ] </tr>' + keep + '</table>' + outside
+        fixed = repair_wowhead_table_html(html)
+        self.assertEqual(fixed, html.replace('甲</td>[', '甲</td>').replace('乙</th> ] ', '乙</th>  '))
+        self.assertEqual(repair_wowhead_table_html(fixed), fixed)
+
     def test_skip_valid_nested_spanning_or_ambiguous_rows(self):
         from botend.services.wowhead_tables import repair_wowhead_table_html
 
