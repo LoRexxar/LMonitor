@@ -164,6 +164,8 @@ def _restore_table_content(table):
                 and all(x.name == "td" for x in parts[1:])
                 and all(re.match(r"^[<>]?\d+(?:\.\d+)?%", x.get_text(strip=True)) for x in parts[1:3])):
             parts[0].wrap(Tag(name="td"))
+            if "wh-percent-table" not in table.get("class", ()):
+                table["class"] = [*table.get("class", ()), "wh-percent-table"]
             changed = True
         elif (len(rows) == 1 and len(parts) == 2 and parts[0].name == "td" and parts[0].find("br")
               and type(parts[1]) is NavigableString and re.search(r"\w+\s+\w+|[一-龥]{4}", parts[1])):
