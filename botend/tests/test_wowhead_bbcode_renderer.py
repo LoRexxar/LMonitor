@@ -106,6 +106,54 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         self.assertEqual(repair_wowhead_table_html('<a href="https://www.wowhead.com/news/Left">b</a>甲[/b]'),
                          "<strong>(Left)甲</strong>")
 
+    def test_stored_tokens_use_local_names_branch_and_copper_only(self):
+        from botend.services.article_presentation import read_presentation
+
+        def token(value):
+            return f'<span class="wh-unsupported-token">[{value}]</span>'
+
+        html = ('<table><tr><td><a href="https://www.wowhead.com/forever/zone=42/foo">甲地</a>'
+                + token("区域=42") + token("currency=10") + token("金钱=10002")
+                + '<a href="/keep">' + token("称号=9") + '</a>'
+                + token("zone=oops") + token("未知=123") + '</td></tr></table>')
+        doc = {"content_blocks": [{"type": "html", "html": html}]}
+        article = SimpleNamespace(source="wowhead", url="https://www.wowhead.com/forever/news/x",
+                                  finalized_document=doc)
+        with patch("botend.services.article_presentation._base_body", side_effect=AssertionError):
+            result = read_presentation(article)
+            with patch("botend.services.wowhead_tables.BeautifulSoup", side_effect=AssertionError):
+                self.assertEqual(read_presentation(article), result)
+        soup = BeautifulSoup(result["content_blocks"][0]["html"], "html.parser")
+        self.assertEqual(soup.select_one('[data-wh-entity="zone"]').text, "甲地")
+        self.assertEqual(soup.select_one('[data-wh-entity="currency"]')["href"],
+                         "https://www.wowhead.com/forever/currency=10")
+        self.assertEqual(soup.select_one(".wh-money").text, "1金 2铜")
+        self.assertEqual(soup.select_one('[href="/keep"]').text, "头衔 9")
+        self.assertFalse(soup.select("a a"))
+        self.assertIn("[zone=oops][未知=123]", soup.text)
+        article.url = "https://www.wowhead.com/ptr/news/x"
+        ptr = read_presentation(article)["content_blocks"][0]["html"]
+        self.assertIn("/ptr/zone=42", ptr)
+        self.assertIn("区域 42", ptr)
+
+    def test_currency_counts_and_orphan_quest_note(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        row = '<tr><td>A</td>[/td]<td>B</td></tr>'
+        html = ('<table>' + row + '[/tr]' + row +
+                '<br/>起始于<a data-wh-entity="quest" href="/quest=1">任务甲</a>位于 [/td][/tr]' + row +
+                '<tr><td><span class="wh-unsupported-token">[货币=3316 数量=250]</span></td>'
+                '<td><span class="wh-unsupported-token">[跨距类="fa fa-dot-circle-o fa-颜色-绿"]</span>'
+                '</td>[/td]</tr></table>')
+        fixed = repair_wowhead_table_html(html)
+        soup = BeautifulSoup(fixed, "html.parser")
+        self.assertEqual(soup.select_one('td[colspan="2"]').text.strip(), "起始于 任务甲位于")
+        self.assertIn("250 × 货币 3316", soup.text)
+        self.assertIn("🟢", soup.text)
+        self.assertNotIn("[/", soup.text)
+        self.assertEqual(fixed, repair_wowhead_table_html(fixed))
+        self.assertIn("250 × ", render_wowhead_bbcode("[currency=3316 amount=250]"))
+
     def test_skip_valid_nested_spanning_or_ambiguous_rows(self):
         from botend.services.wowhead_tables import repair_wowhead_table_html
 

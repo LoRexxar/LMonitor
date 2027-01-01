@@ -1,5 +1,6 @@
 """文章正文成品及其按写入推进的后台队列。"""
 from datetime import timedelta
+from functools import lru_cache
 from hashlib import sha256
 import json
 import logging
@@ -92,6 +93,10 @@ def article_presentation_rows(articles):
     )
 
 
+# 仅复用不可变的展示片段。原文、分支或地址变化即失效，限制每进程保留的数量及大小。
+_cached_table_html = lru_cache(maxsize=8)(repair_wowhead_table_html)
+
+
 def read_presentation(article):
     body = article.finalized_document
     if body is None:
@@ -108,7 +113,8 @@ def read_presentation(article):
                 continue
             value = block.get('html')
             if isinstance(value, str):
-                repaired = repair_wowhead_table_html(value)
+                repair = _cached_table_html if len(value) <= 524288 else repair_wowhead_table_html
+                repaired = repair(value, base_url=getattr(article, 'url', ''), branch=body.get('tooltip_branch'))
                 if repaired != value:
                     if body[key] is blocks:
                         body = {**body, key: list(blocks)}

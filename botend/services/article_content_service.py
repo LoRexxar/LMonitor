@@ -2212,7 +2212,7 @@ def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None, too
     for tag in (soup, *soup.find_all(True)):
         for attr in ad_attrs.intersection(tag.attrs):
             del tag[attr]
-    repair_wowhead_tables(soup)
+    repair_wowhead_tables(soup, base_url=base_url, entities=entities, branch=tooltip_branch)
     _normalize_difficulty_comments(soup)
     soup.smooth()
     for token in soup.select(".wh-unsupported-token"):

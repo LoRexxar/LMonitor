@@ -5,7 +5,7 @@ from bs4 import BeautifulSoup, Tag
 
 
 _TABLE_ANOMALY = re.compile(
-    r"</t[dh]>\s*<tr\b|\[/t[dh]\]|\[/url\]|wh-unsupported-token|"
+    r"</t[dh]>\s*<tr\b|\[/t[dhr]\]|\[/url\]|wh-unsupported-token|"
     r"(?:<t(?:able|head|body|foot|r)\b[^>]*>|</t(?:r|d|h)>)[^<]*<br\b|<tr\b[^>]*>\s*<a\b", re.I,
 )
 FACTIONS = {"side_alliance": "联盟", "side_联盟": "联盟", "side_horde": "部落", "side_部落": "部落"}
@@ -13,27 +13,141 @@ TABLE_SYMBOLS = {
     **{f"[{prefix}={key}]": name for key, name in FACTIONS.items()
        for prefix in ("icon name", "图标 名称", "图标名称")},
     '[span class="fa fa-check"]': "✓",
+    '[span class="fa fa-check fa-color-purple"]': "✓",
+    '[span class=icon-alliance]': "联盟", '[span class=联盟图标]': "联盟",
+    '[span class=icon-horde]': "部落", '[span class=部落图标]': "部落",
+    '[span class=icon-部落]': "部落", '[span class=icon-联盟]': "联盟",
+    '[span class="点状圆圈图标 颜色为红色"]': "🔴",
     '[span class="fa fa-times"]': "×",
     **{f'[span class="fa fa-dot-circle-o fa-color-{color}"]': symbol
        for color, symbol in (("green", "🟢"), ("gold", "🟡"), ("red", "🔴"))},
 }
 
 
-def repair_wowhead_table_html(value):
+_STRUCTURE_BREAKS = re.compile(
+    r"(<(?:table|thead|tbody|tfoot|tr)>|</(?:thead|tbody|tfoot|tr|td|th)>)"
+    r"((?:\s*<br\s*/?>)+)(?=\s*</?(?:thead|tbody|tfoot|tr|td|th|table)\b)", re.I,
+)
+_EMPTY_LINK_ROW = re.compile(
+    r'<tr><a href="https://www\.wowhead\.com/(?:[\w-]+/)*news/([a-zA-Z0-9_-]+)">td</a>\[/td\]</tr>'
+)
+
+
+def repair_wowhead_table_html(value, *, base_url="", branch="", entities=None):
     """旧成品与新渲染共用。仅解析带异常特征的表格片段。"""
+    # 长篇职业改动常有数百个提示卡。局部处理已确定边界，避免为孤立残片解析整篇。
+    if "<table" in value and "<br" in value:
+        value = _STRUCTURE_BREAKS.sub(lambda m: m[1] + re.sub(r"<br\s*/?>", "", m[2], flags=re.I), value)
+    if ">td</a>[/td]" in value:
+        value = _EMPTY_LINK_ROW.sub(r"<tr><td>(\1)</td></tr>", value)
+    if ">/b</a>" in value:
+        pos = value.index(">/b</a>")
+        start, end = value.rfind("<strong>", 0, pos), value.find("</strong>", pos)
+        if start >= 0 and end > pos and "</strong>" not in value[start:pos] and "<strong>" not in value[pos:end]:
+            part = BeautifulSoup(value[start:end + 9], "html.parser")
+            if _restore_cell_links(part):
+                value = value[:start] + str(part) + value[end + 9:]
     if not (("<table" in value and _TABLE_ANOMALY.search(value)) or ">/b</a>" in value
             or (">b</a>" in value and "[/b]" in value)):
         return value
     soup = BeautifulSoup(value, "html.parser")
-    return str(soup) if repair_wowhead_tables(soup) else value
+    return str(soup) if repair_wowhead_tables(soup, base_url=base_url, branch=branch, entities=entities) else value
 
 
-def repair_wowhead_tables(soup):
+_ENTITY_NAMES = {
+    "zone": "区域", "currency": "货币", "title": "头衔", "money": "金钱",
+    "item": "物品", "spell": "法术", "quest": "任务", "npc": "NPC",
+    "achievement": "成就", "faction": "阵营",
+}
+_TOKEN_KIND = {**{v: k for k, v in _ENTITY_NAMES.items()},
+               "地区": "zone", "地图": "zone", "称号": "title", "技能": "spell", "金额": "money"}
+
+
+def _restore_entity(token, raw, names, base_url, branch, entities):
+    from botend.services.wowhead_bbcode_renderer import render_wowhead_bbcode
+
+    match = re.fullmatch(r"\[([a-zA-Z一-龥]+)=([0-9]{1,20})(?: (?:amount|数量)=([0-9]{1,20}))?\]", raw)
+    if not match or token.name != "span" or token.find_parent(["pre", "code"]) or token.find("a"):
+        return False
+    kind, ident = _TOKEN_KIND.get(match[1], match[1].lower()), match[2]
+    if match[3] and kind != "currency":
+        return False
+    if kind == "money":
+        html = render_wowhead_bbcode(f"[money={ident}]")
+        token.replace_with(BeautifulSoup(html, "html.parser").span)
+        return True
+    if kind not in _ENTITY_NAMES or not re.fullmatch(r"[1-9][0-9]{0,17}", ident):
+        return False
+
+    # 只用同分支同编号的已有名称。缺名时保留编号，不请求外部数据。
+    path = re.match(r"https?://(?:www\.)?wowhead\.com/(ptr|ptr-2|beta|classic|tbc|cata|mop-classic|forever)/", base_url or "")
+    prefix = path[1] + "/" if path else ("ptr/" if branch == "ptr" else "")
+    href = f"https://www.wowhead.com/{prefix}{kind}={ident}"
+    name = ((entities or {}).get((kind, ident)) or {}).get("name")
+    name = name or names.get(href) or f"{_ENTITY_NAMES[kind]} {ident}"
+    if match[3]:
+        token.insert_before(f"{match[3]} × ")
+    if token.find_parent("a"):
+        token.replace_with(name)
+    else:
+        html = render_wowhead_bbcode(f"[{kind}={ident}]", entities={(kind, ident): {"url": href, "name": name}})
+        token.replace_with(BeautifulSoup(html, "html.parser").a)
+    return True
+
+
+def _restore_quest_note(link):
+    # 两条完整记录之间残留的任务说明只原位展示，不把它分给任一任务。
+    table = link.parent
+    before, after = link.previous_sibling, link.next_sibling
+    if not (isinstance(before, str) and isinstance(after, str)
+            and before.strip() in ("Starts with", "起始于")
+            and re.fullmatch(r"\s*(?:in|位于)\s*\[/td\]\[/tr\]", after)
+            and after.next_sibling and after.next_sibling.name == "tr"
+            and link.find_previous_sibling("tr") and not table.select_one("[colspan], [rowspan], table")):
+        return False
+    widths = {len(row.find_all(["td", "th"], recursive=False)) for row in table.find_all("tr", recursive=False)}
+    if len(widths) != 1 or not next(iter(widths)):
+        return False
+    row = Tag(name="tr")
+    cell = Tag(name="td", attrs={"colspan": str(widths.pop())})
+    row.append(cell)
+    before.insert_before(row)
+    cell.append(before.extract())
+    cell.append(" ")
+    cell.append(link.extract())
+    cell.append(after.split("[/td]")[0])
+    after.extract()
+    return True
+
+
+def repair_wowhead_tables(soup, *, base_url="", branch="", entities=None):
     changed = _restore_cell_links(soup)
-    for token in soup.select("table .wh-unsupported-token"):
-        raw = (token.string or "").replace("[span 类=", "[span class=").replace("[跨度 类=", "[span class=")
+    for link in soup.select("table > a[data-wh-entity=quest]"):
+        if _restore_quest_note(link):
+            changed = True
+    for node in soup.find_all(string=re.compile(r"^\s*\[/t[dhr]\]\s*$")):
+        tag = node.strip()[2:-1]
+        if (node.parent.name in ("tr", "table", "tbody", "thead", "tfoot")
+                and node.previous_sibling and node.previous_sibling.name == tag
+                and (node.next_sibling is None or node.next_sibling.name == tag)):
+            node.replace_with(node.replace(f"[/{tag}]", ""))
+            changed = True
+    tokens = soup.select("table .wh-unsupported-token")
+    names = {}
+    if tokens:
+        for link in soup.find_all("a", href=True):
+            match = re.match(r"(https://www\.wowhead\.com/(?:[\w-]+/)?[\w-]+=\d+)(?:/|$)", link["href"])
+            if match and not link.find(class_="wh-unsupported-token"):
+                names.setdefault(match[1], link.get_text(" ", strip=True))
+    for token in tokens:
+        raw = re.sub(r"^\[(?:span|跨度|跨距) ?类=", "[span class=", token.string or "")
+        raw = raw.replace("侧边_", "side_").replace("fa-颜色-", "fa-color-")
+        raw = re.sub(r"fa-color-绿(?:色)?", "fa-color-green", raw)
+        raw = re.sub(r"fa-color-红(?:色)?", "fa-color-red", raw)
         if token.parent and raw in TABLE_SYMBOLS:
             token.replace_with(TABLE_SYMBOLS[raw])
+            changed = True
+        elif token.parent and _restore_entity(token, raw.strip(), names, base_url, branch, entities):
             changed = True
     for node in soup.find_all(string=_NOTE_START):
         if node.parent.name in ("td", "th") and _restore_note(node):

@@ -244,7 +244,8 @@ def render_wowhead_bbcode(
         "screenshot_extensions": screenshot_extensions or {},
         "videos": videos or {},
     }
-    return repair_wowhead_table_html(_render_children(root, context, [], block_end=True))
+    return repair_wowhead_table_html(_render_children(root, context, [], block_end=True),
+                                    base_url=base_url, entities=entities)
 
 
 def _render_children(node, context, ancestors, *, block_end):
@@ -348,7 +349,11 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         heading = f'<h3 class="wh-tab-title">{html.escape(title, quote=False)}</h3>' if title else ""
         return f'<section class="wh-tab-panel">{heading}{children}</section>'
     if name in ENTITY_TAGS:
-        return _render_entity(node, context, ancestors)
+        entity = _render_entity(node, context, ancestors)
+        amount = node.attrs.get("amount", "")
+        if name == "currency" and node.value.isdigit() and re.fullmatch(r"[0-9]{1,20}", amount):
+            return f"{amount} × {entity}"
+        return entity
     if name in _WRAPPER_ONLY_TAGS:
         return f"<{name}>{children}</{name}>" if children and name in {"div", "p"} else children
     if name == "span":
