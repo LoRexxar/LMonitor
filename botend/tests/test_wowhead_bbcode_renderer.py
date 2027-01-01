@@ -165,6 +165,41 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         self.assertEqual(fixed, html.replace('甲</td>[', '甲</td>').replace('乙</th> ] ', '乙</th>  '))
         self.assertEqual(repair_wowhead_table_html(fixed), fixed)
 
+    def test_unwrapped_percentage_labels_and_unsplit_tail(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        rows = "<tr>火法<td>5%</td><td>&lt;5%（多目标）</td></tr><tr>未知<td>A</td><td>B</td></tr>"
+        fixed = repair_wowhead_table_html("<table>" + rows + "</table>")
+        self.assertIn("<td>火法</td><td>5%</td>", fixed)
+        self.assertIn("<tr>未知<td>A</td>", fixed)
+        original = "<table><tr><td>甲<br/>乙</td>冰霜法师防护战士</tr></table>"
+        self.assertIn("<td>冰霜法师防护战士</td>", repair_wowhead_table_html(original))
+        unknown = original.replace("冰霜法师防护战士", "ytu")
+        self.assertEqual(repair_wowhead_table_html(unknown), unknown)
+
+    def test_table_quote_and_item_description_retain_links_and_lines(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        quote = '<div class="quote-box"><a href="/a"><img src="/img"/></a><br/>图</div>'
+        html = '<table><br/>' + quote + '<br/><tr><td>甲</td></tr></table>'
+        self.assertEqual(repair_wowhead_table_html(html), quote + '<table><tr><td>甲</td></tr></table>')
+        markup = '[table][br][url=https://www.wowhead.com/item=42]甲[/url][br][i]说明[/i][br][/table]'
+        self.assertIn('甲</a><br/><em>说明</em>', render_wowhead_bbcode(markup))
+        item = '<table><br/><a href="https://www.wowhead.com/item=42">甲</a><br/><i>乙</i><br/></table>'
+        self.assertEqual(repair_wowhead_table_html(item), item.replace("table", "div"))
+
+    def test_linked_zone_icon_uses_published_asset_or_text(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        html = ('<a href="https://www.wowhead.com/zone=42/"><span class="wh-unsupported-token">'
+                '[图标 名称=test_icon 尺寸=大 内联=是]</span></a>')
+        with patch("botend.services.site_image_assets.published_image_url", return_value=""):
+            self.assertIn("> 区域 42 </a>", repair_wowhead_table_html(html))
+        with patch("botend.services.site_image_assets.published_image_url", return_value="/local.jpg"):
+            self.assertIn('src="/local.jpg"', repair_wowhead_table_html(html))
+            other = html.replace("test_icon", "../other")
+            self.assertEqual(repair_wowhead_table_html(other), other)
+
     def test_skip_valid_nested_spanning_or_ambiguous_rows(self):
         from botend.services.wowhead_tables import repair_wowhead_table_html
 

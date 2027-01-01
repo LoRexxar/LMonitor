@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 
 _TABLE_ANOMALY = re.compile(
+    r"<tr>[^<]+<td\b|</td>[^<]+</tr>|<table>\s*<div class=\"quote-box\"|"
     r"</t[dh]>\s*(?:<tr\b|[\[\]]\s*</tr>)|\[/t[dhr]\]|\[/url\]|wh-unsupported-token|"
     r"(?:<t(?:able|head|body|foot|r)\b[^>]*>|</t(?:r|d|h)>)[^<]*<br\b|<tr\b[^>]*>\s*<a\b", re.I,
 )
@@ -48,6 +49,7 @@ def repair_wowhead_table_html(value, *, base_url="", branch="", entities=None):
             if _restore_cell_links(part):
                 value = value[:start] + str(part) + value[end + 9:]
     if not (("<table" in value and _TABLE_ANOMALY.search(value)) or ">/b</a>" in value
+            or ("wh-unsupported-token" in value and ("inline=true]" in value or "内联=是]" in value))
             or (">b</a>" in value and "[/b]" in value)):
         return value
     soup = BeautifulSoup(value, "html.parser")
@@ -120,8 +122,64 @@ def _restore_quest_note(link):
     return True
 
 
+def _restore_zone_icon(link):
+    from botend.services.site_image_assets import published_image_url
+
+    zone = re.fullmatch(r"https://www\.wowhead\.com/(?:[\w-]+/)?zone=(\d+)/?", link["href"])
+    icon = re.fullmatch(r"\[(?:icon name|图标 名称)=([a-zA-Z0-9_-]{1,100}) "
+                        r"(?:size=large inline=true|尺寸=大 内联=是)\]", link.string or "")
+    if not zone or not icon or not link.select_one("span.wh-unsupported-token"):
+        return False
+    label = f"区域 {zone[1]}"
+    src = published_image_url(f"https://wow.zamimg.com/images/wow/icons/large/{icon[1]}.jpg")
+    if src:
+        link.clear()
+        link.append(Tag(name="img", attrs={"class": "wh-inline-icon", "src": src,
+                                           "alt": label, "loading": "lazy"}))
+    else:
+        link.string = f" {label} "
+    return True
+
+
+def _restore_table_content(table):
+    changed = False
+    rows = table.find_all("tr", recursive=False)
+    if not rows:
+        # 只有物品链接和斜体说明的表实际是分行正文，保留原有换行。
+        parts = [x for x in table.contents if isinstance(x, Tag) or str(x).strip()]
+        if (re.fullmatch(r"(?:br )?a br (?:i|em)(?: br)?", " ".join(x.name or "text" for x in parts))
+                and re.match(r"https://www\.wowhead\.com/(?:[\w-]+/)?item=\d+(?:/|$)", table.a.get("href", ""))):
+            table.name = "div"
+            return True
+        return False
+    quote = table.find("div", class_="quote-box", recursive=False)
+    if quote and all(x.name == "br" or (not x.name and not x.strip()) for x in quote.previous_siblings):
+        table.insert_before(quote.extract())
+        changed = True
+    if table.select_one("table, [rowspan], [colspan]"):
+        return changed
+    for row in rows:
+        parts = [x for x in row.contents if isinstance(x, Tag) or str(x).strip()]
+        if (len(parts) >= 3 and type(parts[0]) is NavigableString
+                and all(x.name == "td" for x in parts[1:])
+                and all(re.match(r"^[<>]?\d+(?:\.\d+)?%", x.get_text(strip=True)) for x in parts[1:3])):
+            parts[0].wrap(Tag(name="td"))
+            changed = True
+        elif (len(rows) == 1 and len(parts) == 2 and parts[0].name == "td" and parts[0].find("br")
+              and type(parts[1]) is NavigableString and re.search(r"\w+\s+\w+|[一-龥]{4}", parts[1])):
+            parts[1].wrap(Tag(name="td"))
+            changed = True
+    return changed
+
+
 def repair_wowhead_tables(soup, *, base_url="", branch="", entities=None):
     changed = _restore_cell_links(soup)
+    for link in soup.select('a[href*="zone="]:has(> span.wh-unsupported-token)'):
+        if _restore_zone_icon(link):
+            changed = True
+    for table in soup.find_all("table"):
+        if _restore_table_content(table):
+            changed = True
     # 浏览器会将行尾游离文字提到表前。只去掉末格紧邻的单个孤括号。
     for node in soup.find_all(string=re.compile(r"^\s*[\[\]]\s*$")):
         if (type(node) is NavigableString and node.parent.name == "tr" and node.next_sibling is None
