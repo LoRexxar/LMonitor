@@ -44,7 +44,7 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         with patch.object(service, "_BODY_FIELDS", ()), patch.object(service, "_base_body", return_value=doc):
             self.assertEqual(service.read_presentation(article), ready)
         article.finalized_document = ready
-        with patch("botend.services.wowhead_bbcode_renderer.BeautifulSoup", side_effect=AssertionError):
+        with patch("botend.services.wowhead_tables.BeautifulSoup", side_effect=AssertionError):
             self.assertIs(service.read_presentation(article), ready)
 
     def test_table_tokens_take_precedence_over_parentheses(self):
@@ -58,7 +58,7 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         self.assertIn("(奖励)说明(附注)", soup.text)
 
     def test_restore_only_correlated_direct_cell_links(self):
-        from botend.services.wowhead_bbcode_renderer import repair_wowhead_table_html
+        from botend.services.wowhead_tables import repair_wowhead_table_html
 
         bad = '<a href="https://www.wowhead.com/forever/news/3">td</a>'
         html = ('<table><tr><td>' + bad + '</td>' + bad + ' X <strong>Y</strong>[/td]'
@@ -71,8 +71,43 @@ class WowheadBBCodeRendererTests(SimpleTestCase):
         for value in (html.replace("[/td]", ""), html.replace("www.wowhead.com", "example.org")):
             self.assertEqual(repair_wowhead_table_html(value), value)
 
+    def test_structural_breaks_and_leading_item_link(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        html = ('<table><br/><tr><td>物品</td><td>备注</td></tr><br/>'
+                '<tr><a href="https://www.wowhead.com/item=12/foo">物品</a><td>A<br/>B</td></tr>'
+                '<tr><a href="/other">其他</a><td>未证</td></tr></table>')
+        soup = BeautifulSoup(repair_wowhead_table_html(html), "html.parser")
+        self.assertEqual(len(soup.select("tr > td > a")), 1)
+        self.assertEqual(soup.select_one("tr > a").text, "其他")
+        self.assertEqual(len(soup.select("td br")), 1)
+        self.assertFalse(soup.select("table > br"))
+        tail = "<table><tr><td>A</td>B<br/>C<br/></tr></table>"
+        self.assertIn("<td>B<br/>C<br/></td>", repair_wowhead_table_html(tail))
+
+    def test_notes_and_known_symbols_preserve_entities(self):
+        from botend.services.wowhead_tables import repair_wowhead_table_html
+
+        rendered = render_wowhead_bbcode("[i](见[spell=123])[/i] [icon name=side_horde]")
+        self.assertIn('data-wh-id="123"', rendered)
+        self.assertIn("部落", rendered)
+        self.assertEqual(render_wowhead_bbcode("[b](Left) 说明[/b](Potency)"),
+                         "<strong>(Left) 说明</strong>(Potency)")
+        html = ('<table><tr><td rowspan="2">[url=https://www.wowhead.com/news/见'
+                '<a href="/q">任务</a>]我[/url] [/i]</td>'
+                '<td><span class="wh-unsupported-token">[图标名称=side_alliance]</span>'
+                '<span class="wh-unsupported-token">[未知]</span></td></tr></table>')
+        fixed = repair_wowhead_table_html(html)
+        self.assertIn('<em>(见<a href="/q">任务</a>) </em>', fixed)
+        self.assertIn('rowspan="2"', fixed)
+        self.assertIn("联盟", fixed)
+        self.assertIn("[未知]", fixed)
+        self.assertEqual(fixed, repair_wowhead_table_html(fixed))
+        self.assertEqual(repair_wowhead_table_html('<a href="https://www.wowhead.com/news/Left">b</a>甲[/b]'),
+                         "<strong>(Left)甲</strong>")
+
     def test_skip_valid_nested_spanning_or_ambiguous_rows(self):
-        from botend.services.wowhead_bbcode_renderer import repair_wowhead_table_html
+        from botend.services.wowhead_tables import repair_wowhead_table_html
 
         for rows in ("<tr><td><table><tr><td>A</td></tr></table></td></tr>",
                      "<tr><td>A</td><tr><td>B</td></tr></tr>",

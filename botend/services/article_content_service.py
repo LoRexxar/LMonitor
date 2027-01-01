@@ -17,8 +17,8 @@ from typing import Any, Dict, Iterable, List, Optional
 from urllib.parse import unquote, urljoin, urlsplit
 
 from botend.constants.wow import CLASS_SPEC_MAP
+from botend.services.wowhead_tables import repair_wowhead_tables
 from botend.services.wowhead_bbcode_renderer import (
-    repair_nested_rows,
     ENTITY_TAGS,
     INLINE_BBCODE,
     WOWHEAD_CLOSING_TAG,
@@ -2104,7 +2104,6 @@ def _normalize_wowhead_tables(root, base_url, stats):
     for table in root.find_all("table"):
         if any(_skip_html_translation(parent) for parent in (table, *table.parents)):
             continue
-        repair_nested_rows(table)
         rows = [row for row in table.find_all("tr") if row.find_parent("table") is table]
         if not rows:
             continue
@@ -2213,6 +2212,7 @@ def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None, too
     for tag in (soup, *soup.find_all(True)):
         for attr in ad_attrs.intersection(tag.attrs):
             del tag[attr]
+    repair_wowhead_tables(soup)
     _normalize_difficulty_comments(soup)
     soup.smooth()
     for token in soup.select(".wh-unsupported-token"):

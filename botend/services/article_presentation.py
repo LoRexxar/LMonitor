@@ -12,7 +12,7 @@ from django.utils import timezone
 
 from botend.models import WowArticle, WowArticlePresentation
 from botend.services.article_content_service import loads_blocks
-from botend.services.wowhead_bbcode_renderer import repair_wowhead_table_html
+from botend.services.wowhead_tables import repair_wowhead_table_html
 from botend.services.content_image_display import display_article_blocks, display_image_html
 from botend.services.wow_news_glossary_service import resolve_article_game_version
 
