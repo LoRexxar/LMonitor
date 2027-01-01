@@ -951,7 +951,10 @@
                 !accepts('target', v => v === 'unknown' ? !a?.targets.length : a?.targets.includes(Number(v))) ||
                 !accepts('kick', v => kickMatches(spell, v)) ||
                 !accepts('inflict', v => a?.controls.includes(v))) return false;
-            return accepts('reflect', v => v === 'allowed' ? a?.reflection.includes(v) : reflection(info) === v);
+            return accepts('reflect', v => {
+                if (v === 'paired') return localPatterns(unit, spell).some(row => row.pairs?.length);
+                return v === 'allowed' ? a?.reflection.includes(v) : reflection(info) === v;
+            });
         });
     }
 

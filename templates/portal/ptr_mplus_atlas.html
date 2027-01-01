@@ -11,7 +11,7 @@
     <link rel="stylesheet" href="{% static 'portal/css/portal.css' %}?v=20261230_wd7">
     <link rel="stylesheet" href="{% static 'shared/css/wowdaily-design-system.css' %}?v=20261230_wd6">
     <link rel="stylesheet" href="{% static 'portal/css/ptr-mplus-atlas.css' %}?v=combat1">
-    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=patterns1"></script>{% endif %}
+    {% if atlas %}<script defer src="{% static 'portal/js/ptr-mplus-atlas.js' %}?v=patterns2"></script>{% endif %}
 </head>
 <body class="portal-bg">
     {% include 'portal/_header.html' %}
@@ -110,7 +110,8 @@
                                 <option>自然</option><option>冰霜</option><option>暗影</option><option>奥术</option>
                             </select></label>
                             <label>战士法反<select data-reflect aria-label="战士法反">
-                                <option value="">全部状态</option><option value="possible">可能法反</option><option value="allowed">允许反射标记</option>
+                                <option value="">全部状态</option><option value="paired">日志配对候选</option>
+                                <option value="possible">可能法反</option><option value="allowed">允许反射标记</option>
                                 <option value="defends">法反仅防御</option><option value="blocked">禁止法反</option>
                                 <option value="conflict">法反标记冲突</option><option value="unknown">法反未确认</option>
                             </select></label>
@@ -179,7 +180,7 @@
             <p>职业资料取自 {{ atlas.remedies.version }} 的客户端法术表和天赋树。驱散按光环的驱散类型匹配，解控按机制和效果匹配。定身、诱捕和移动减缓可合并查询。仅有移动减缓效果时，不视为诱捕。目录包含不同专精、宠物和互斥天赋的可选方案，不代表当前角色已经学会。</p>
             <p>玩家减益须有当前范围的玩家减益记录或客户端负面光环标记。敌方增益须有当前范围的增益记录。免疫清除单列学派对照。类型匹配不能证明某场成功驱散，也不保证能解除特殊机制。</p>
             <p>波次基于 WCL 拉怪和首领窗口。只把可由实例活动归入窗口的事件计入该波。全副本按每场首次活动时间占该场时长的比例取中位数，具体场次和波次按范围内首次活动时间排列，缺记录的排在最后。没有 WCL 窗口的事件保留在未归波次。怪物数量是有记录的实例数。</p>
-            <p>打断次数只统计当前范围。沉默限制位和读条不能证明可打断，未见打断也不能证明免疫。可能法反仅为单体魔法直伤推断，实际结果待验证。目标记录按同一怪物实例、技能、时间和角色去重，含选取、伤害和减益，不代表固定选人规则。</p>
+            <p>打断次数只统计当前范围。沉默限制位和读条不能证明可打断，未见打断也不能证明免疫。可能法反为客户端推断。日志配对候选仅看当前范围，不能确认反射。目标记录按同一怪物实例、技能、时间和角色去重，含选取、伤害和减益，不代表固定选人规则。</p>
         </details>
         {{ atlas|json_script:"ptr-atlas-data" }}
         {% else %}
