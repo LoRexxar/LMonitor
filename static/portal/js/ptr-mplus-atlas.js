@@ -726,7 +726,10 @@
         for (const [id, counts] of cleanses) {
             const skill = playerAbility(id, local.find(r => r.skills?.[id])?.skills[id]);
             const targets = Object.entries(counts).map(([side, n]) => sides[side] + ' ×' + n);
-            notes.push(skill + ' 解除光环 #' + spell.id + ' · ' + targets.join('、') + '。同波核对目标和唯一光环来源。');
+            const unknown = local.reduce((sum, r) => sum + Object.values(r.unknown_instance?.[id] || {})
+                .reduce((n, count) => n + count, 0), 0);
+            notes.push(skill + ' 解除光环 #' + spell.id + ' · ' + targets.join('、') + '。同波核对目标和唯一光环来源。' +
+                (unknown ? '其中 ' + unknown + ' 次来源实例未明。' : ''));
         }
         const gaps = local.flatMap(r => r.restarts || []);
         if (gaps.length) notes.push('同波同实例被打断后，首次再次起手间隔 ' +

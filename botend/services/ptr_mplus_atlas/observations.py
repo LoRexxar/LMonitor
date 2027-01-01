@@ -115,7 +115,7 @@ def collect_observations(report, client_data, player_roles=None):
     friendly_players = set(fight.get("friendlyPlayers") or ())
 
     patterns = Patterns(report, review, targeting.roles) if report.get("full_events") else None
-    aura_wave = {}
+    aura_sources = defaultdict(set)
 
     def unit_for(aid):
         actor = actors[aid]
@@ -174,6 +174,7 @@ def collect_observations(report, client_data, player_roles=None):
         if previous_timestamp != e['timestamp']:
             for expired in removed:
                 active_auras.pop(expired, None)
+                aura_sources.pop(expired, None)
             removed.clear()
             previous_timestamp = e['timestamp']
         kind = e['type']
@@ -194,8 +195,13 @@ def collect_observations(report, client_data, player_roles=None):
                 continue
             if complete_aura_lifecycle and source is not None:
                 active_auras[aura_key].add(src)
-                if patterns:
-                    aura_wave[aura_key, src] = patterns.window(e['timestamp']) if e.get('sourceInstance') else None
+            if patterns:
+                # 旧回放的实例缺省值不能作为配对凭据，另存原始来源直到移除。
+                raw_instance = e.get('sourceInstance') or None
+                if not raw_instance and kind.startswith('refresh') and not aura_sources[aura_key]:
+                    # 单独刷新不足以确认原施加者。
+                    aura_sources[aura_key].add((None, None, None))
+                aura_sources[aura_key].add((patterns.window(e['timestamp']), source if enemy else None, raw_instance))
         elif kind in AURA_REMOVE:
             # 驱散和移除可以出现在同一毫秒。
             removed.append(aura_key)
@@ -212,13 +218,13 @@ def collect_observations(report, client_data, player_roles=None):
                 count(record, sid, 'dispel_cast', second)
                 review.record(e, src, record['id'], sid, 'dispel_cast', None, target_kind(target))
             prior = active_auras.pop((dest, extra), set())
+            sources = aura_sources.pop((dest, extra), set())
             if complete_aura_lifecycle and not enemy and len(prior) == 1:
                 caster, instance = next(iter(prior))
                 if caster in actors and (caster, instance) not in friendly_summons:
                     record = unit_for(caster)
-                    if patterns and extra:
-                        patterns.dispel(e, record['id'], (caster, instance),
-                                        aura_wave.get(((dest, extra), (caster, instance))), enemy_target)
+                    if patterns and extra and len(sources) == 1:
+                        patterns.dispel(e, record['id'], next(iter(sources)), enemy_target)
                     count(record, extra, 'dispel', second)
                     review.record(e, (caster, instance), record['id'], extra, 'dispel', None, target_kind(target))
             continue

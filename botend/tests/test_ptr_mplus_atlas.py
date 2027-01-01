@@ -112,6 +112,34 @@ class PtrMplusAtlasTests(TestCase):
         self.assertEqual(obs['patterns'][0]['summons'], [dict(child=71, casts=4, recorded=6, matched=6,
                                                             covered=3, verified={'3': 1})])
 
+    def test_pattern_player_dispel_without_source_instance(self):
+        pulls = [dict(id=i, encounterID=0, kill=True, startTime=t, endTime=t + 3000)
+                 for i, t in enumerate((1000, 5000), 1)]
+
+        def rows(events):
+            src = report(pulls=pulls, events=events)
+            src.update(full_events=True, aura_lifecycle=True)
+            return prepare_sample(src, self.dungeon.client_data, player_roles={})[1]['patterns']
+
+        apply = event('applydebuff', 1214038)
+        remove = dict(event('removedebuff', 1214038), timestamp=2200)
+        own = dict(event('dispel', 5487, 1, 1, extraAbilityGameID=1214038), timestamp=2200)
+        team = dict(own, sourceID=2, abilityGameID=88423)
+        # 无普通施法锚点，同毫秒移除在解除前或后都能核对。
+        sequence = [apply, remove, own, dict(apply, timestamp=2400),
+                    dict(team, timestamp=2600), dict(remove, timestamp=2600)]
+        row, = rows(sequence + [dict(e, timestamp=e['timestamp'] + 800) for e in sequence])
+        self.assertEqual(row['cleanses'], {'5487': {'self': 2}, '88423': {'party': 2}})
+        self.assertEqual(row['unknown_instance'], row['cleanses'])
+        for events in ([apply, dict(own, timestamp=5100)], [apply, dict(own, targetID=2)],
+                       [apply, dict(own, extraAbilityGameID=10)], [apply, dict(apply, sourceID=11), own],
+                       [apply, dict(apply, sourceInstance=1), own], [apply, own, team],
+                       [dict(apply, type='refreshdebuff'), own],
+                       [dict(apply, sourceInstance=1), own, dict(remove, sourceInstance=2)],
+                       [apply, own, dict(remove, sourceID=11)], [apply, dict(remove, timestamp=2100), own],
+                       [apply, event('cast', 10, sourceInstance=1), event('cast', 10, sourceInstance=2), own]):
+            self.assertFalse(rows(events))
+
     def test_pattern_separate_channels_and_timings(self):
         src = report(pulls=[dict(id=1, encounterID=0, kill=True, startTime=1000, endTime=12000)],
                      events=[event('cast', 45), event('damage', 45, target=2), event('applydebuff', 45),

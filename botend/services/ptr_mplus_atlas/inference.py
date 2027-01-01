@@ -20,6 +20,10 @@ class Patterns:
         self.completions = defaultdict(list)
         self.summons = defaultdict(list)
         self.instances = defaultdict(set)
+        self.actor_instances = defaultdict(set)
+        self.removals = defaultdict(set)
+        self.dispels = Counter()
+        self.pending = {}
 
     def window(self, ts):
         choices = self.review.candidates(ts)
@@ -28,6 +32,14 @@ class Patterns:
     def observe(self, e, src, dst, npc, victim):
         ts, kind, sid = e['timestamp'], e['type'], e.get('abilityGameID')
         wave = self.window(ts)
+        if kind == 'dispel':
+            self.dispels[ts, dst, e.get('extraAbilityGameID')] += 1
+        elif kind in ('removedebuff', 'removebuff'):
+            self.removals[ts, dst, sid].add((src[0], e.get('sourceInstance')))
+        if wave and npc and e.get('sourceInstance'):
+            self.actor_instances[wave, src[0]].add(e['sourceInstance'])
+        if wave and victim and e.get('targetInstance'):
+            self.actor_instances[wave, dst[0]].add(e['targetInstance'])
         if sid == 23920 and src[0] in self.warriors:
             if kind in ('applybuff', 'refreshbuff', 'removebuff') and src == dst:
                 self.auras[src].append((ts, wave, kind))
@@ -61,24 +73,36 @@ class Patterns:
             channel = 'tick' if kind == 'damage' and e.get('tick') else kind
             self.picks[key, channel, ts].add(None if e.get('isAoE') else dst[0])
 
-    def dispel(self, e, npc, caster, applied, enemy_target):
-        wave = self.window(e['timestamp'])
-        if (wave and wave == applied and e.get('sourceID') in self.party and e.get('abilityGameID')
-                and wave in self.review.memberships.get(caster, ())):
-            row = self.rows[wave, npc, e['extraAbilityGameID']]
-            ability = e['abilityGameID']
-            target = e.get('targetID')
-            if target == e['sourceID']:
-                side = 'self'
-            elif target in self.party:
-                side = 'party'
-            elif target and enemy_target:
-                side = 'enemy'
-            else:
-                side = 'unknown'
-            row.setdefault('cleanses', {}).setdefault(str(ability), Counter())[side] += 1
-            if self.labels.get(ability):
-                row.setdefault('skills', {})[str(ability)] = self.labels[ability]
+    def dispel(self, e, npc, source, enemy_target):
+        wave, actor, instance = source
+        target, ability = e.get('targetID'), e.get('abilityGameID')
+        if (not actor or not wave or self.window(e['timestamp']) != wave
+                or e.get('sourceID') not in self.party or not ability):
+            return
+        if target in self.party:
+            side = 'self' if target == e['sourceID'] else 'party'
+        elif instance and wave in self.review.memberships.get((actor, instance), ()):
+            side = 'enemy' if enemy_target else 'unknown'
+        else:
+            return
+        key = e['timestamp'], (target, e.get('targetInstance', 1)), e['extraAbilityGameID']
+        self.pending[key] = wave, npc, actor, instance, str(ability), side
+
+    def resolve_dispels(self):
+        # 等待同毫秒的移除、竞争解除和本波其余实例。玩家身上的唯一光环本身可定位波次。
+        for key, (wave, npc, actor, instance, ability, side) in self.pending.items():
+            if self.dispels[key] != 1 or any(
+                    owner != actor or (instance and index and index != instance)
+                    for owner, index in self.removals.get(key, ())):
+                continue
+            if instance is None and len(self.actor_instances[wave, actor]) > 1:
+                continue
+            row = self.rows[wave, npc, key[2]]
+            row.setdefault('cleanses', {}).setdefault(ability, Counter())[side] += 1
+            if instance is None:
+                row.setdefault('unknown_instance', {}).setdefault(ability, Counter())[side] += 1
+            if self.labels.get(int(ability)):
+                row.setdefault('skills', {})[ability] = self.labels[int(ability)]
 
     def reflections(self):
         for player, hits in self.hits.items():
@@ -161,6 +185,7 @@ class Patterns:
                     matched=sum(map(len, matches)), covered=len(matches), verified=verified))
 
     def output(self):
+        self.resolve_dispels()
         self.reflections()
         self.rotations()
         self.summon_counts()
