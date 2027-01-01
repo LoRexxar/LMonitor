@@ -250,6 +250,11 @@
             padding: 0.5rem 0.6rem 0.6rem; font-size: 0.84rem; font-weight: 600;
             line-height: 1.35; text-align: center; overflow-wrap: anywhere;
         }
+        @media (min-width: 601px) {
+            .article-content .wh-percent-table tr > :first-child { width: 21%; min-width: 8em; }
+            .article-content .wh-percent-table tr > :nth-child(2) { width: 5em; min-width: 5em; }
+            .article-content .wh-percent-table tr > :nth-child(3) { width: 18%; min-width: 5em; }
+        }
         @media (max-width: 600px) {
             .article-content :is(th, td) { padding: 0.45rem 0.5rem; }
             .article-content thead th { min-width: calc(2em + 1rem + 2px); }
