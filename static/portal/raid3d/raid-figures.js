@@ -1,5 +1,6 @@
 // 在场景加载时生成截面网格，同一关节的所有部件合成一次绘制。坐标以码为单位，正 Z 是正面。
 import * as T from './three.module.min.js';
+import {createWoWTargetRingMaterial} from './ptr/visual-fx.js?v=9';
 const tau = Math.PI*2;
 const tint = c => new T.Color(c);
 
@@ -517,15 +518,15 @@ export function createFigures(track,noiseMap) {
             return p;
         },s*1.52,tide ? .22:-.04,tide ? .21:1));
         const feet=tide?[]:mirror.map(s=>base(group,'feet'+s,()=>legs(s),0,3.2,0));
-        const ring=new T.Mesh(new T.RingGeometry(3.5,3.63,64).rotateX(-Math.PI/2),
-            new T.MeshBasicMaterial({color:0xffae72,side:T.DoubleSide}));
-        ring.position.y=.065;
-        const arrow=new T.Mesh(new T.ConeGeometry(.61,1.58,4).rotateX(Math.PI/2),
-            new T.MeshBasicMaterial({color:0xffefca}));
-        arrow.position.set(0,.21,4.55);
-        group.add(ring,arrow);
+        const targetTime={value:0};
+        const ring=new T.Mesh(new T.PlaneGeometry(10.8,10.8).rotateX(-Math.PI/2),
+            createWoWTargetRingMaterial(0xffae72,targetTime));
+        ring.position.y=.12;
+        ring.renderOrder=5;
+        group.add(ring);
         return (time,dead)=>{
             const t=dead?0:time*.001, pulse=Math.sin(t*2.6);
+            targetTime.value=t;
             const {charge,hit}=dead?{charge:0,hit:0}:motion(time);
             torso.position.y=(tide?3.48:3.89)+pulse*.13+.46*charge-.31*hit;
             torso.rotation.x=.05*pulse-.19*charge+.21*hit;
@@ -541,7 +542,7 @@ export function createFigures(track,noiseMap) {
                 arm.rotation.x=(tide ? .23:.08)*pulse-.15*charge+.21*hit;
                 if(!tide) feet[i].rotation.y=mirror[i]*.045*Math.sin(t*3.1);
             }
-            contact.visible=ring.visible=arrow.visible=!dead;
+            contact.visible=ring.visible=!dead;
         };
     };
 }

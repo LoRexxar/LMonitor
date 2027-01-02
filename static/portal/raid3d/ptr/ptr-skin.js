@@ -22,6 +22,7 @@ import {
   createGroundVoidRayMaterial,
   createGroundRayMistMaterial,
   createEnergyRibbonBeamMaterial,
+  createCrossedRibbonGeometry,
   createSoftUnitRingMaterial,
   createWoWTargetRingMaterial,
   createSpectralGhostMaterial,
@@ -29,7 +30,7 @@ import {
   createRunicAuraRingMaterial,
   createVoidPortalShaderMaterial,
   createEyeOfMidnightMaterial,
-} from './visual-fx.js?v=8';
+} from './visual-fx.js?v=9';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -2811,12 +2812,12 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
 }
 
 // 扫描并美化 stage.js mechanics() 创建的所有光束、弹道球、目标微标、护盾、2902 裂隙/晶体/陨石、2909 战锤、2910 虚空残影与练习危险通道。
+// 与独立沙盘、实战录像、机制练习共用同一套 visual-fx.js 波动丝带/贴地裂隙/暗墨光环着色器组件。
 function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossKey = 0, ghostGltf = null) {
-  const beamGeo = new THREE.CylinderGeometry(0.42, 0.42, 1, 14, 1, true);
-  beamGeo.rotateX(Math.PI / 2);
+  const beamGeo = createCrossedRibbonGeometry(1.15, 24);
   const orbGeo = new THREE.SphereGeometry(0.74, 20, 14);
   // stage.js 对 tip 施加 rotation.set(pi/2, yaw, 0)，因此保留 XY 平面即可在旋转后完美平贴地面
-  const reticleGeo = new THREE.PlaneGeometry(1.75, 1.75);
+  const reticleGeo = new THREE.PlaneGeometry(1.85, 1.85);
   const laneGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   const fissureGeo = new THREE.PlaneGeometry(8.4, 8.4).rotateX(-Math.PI / 2);
   const fissureMat = createWowFissureMaterial(vfxTime);
@@ -2829,7 +2830,9 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
 
   for (const m of guideBars) {
     if (!m?.isMesh) continue;
-    const wowMat = bindSharedColor(createWowLaneMaterial(vfxTime), m.material);
+    const rayMat = createGroundVoidRayMaterial(vfxTime);
+    rayMat.uniforms.uWarn.value = 0.55;
+    const wowMat = bindSharedColor(rayMat, m.material);
     createdMats.push(wowMat);
     laneItems.push({ mesh: m, origGeo: m.geometry, origMat: m.material, wowMat });
   }
@@ -2842,14 +2845,15 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
           orb?.geometry?.type === 'OctahedronGeometry' &&
           tip?.geometry?.type === 'ConeGeometry') {
         const origMat = bar.material;
-        const beamMat = bindSharedColor(createWowBeamMaterial(vfxTime), origMat);
+        const beamMat = bindSharedColor(createEnergyRibbonBeamMaterial(vfxTime), origMat);
         const orbMat = bindSharedColor(createWowOrbMaterial(vfxTime), origMat);
-        const retMat = bindSharedColor(createWowReticleMaterial(vfxTime), origMat);
+        const retMat = bindSharedColor(createSoftUnitRingMaterial(0x62d9ff, vfxTime, { opacity: 0.88, innerR: 0.62, outerR: 0.90 }), origMat);
         createdMats.push(beamMat, orbMat, retMat);
         items.push({
           root: ch,
           origMat,
           beamMat,
+          barMesh: bar,
           orbMesh: orb,
           parts: [
             { mesh: bar, origGeo: bar.geometry, origMat: bar.material, wowGeo: beamGeo, wowMat: beamMat },
@@ -2862,12 +2866,13 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
       // 2. 2902 晶体连线 paths: [bar(BoxGeometry), Group(obj), Group(fork)]
       if (bar?.geometry?.type === 'BoxGeometry' && orb?.isGroup && tip?.isGroup) {
         const origMat = bar.material;
-        const beamMat = bindSharedColor(createWowBeamMaterial(vfxTime), origMat);
+        const beamMat = bindSharedColor(createEnergyRibbonBeamMaterial(vfxTime), origMat);
         createdMats.push(beamMat);
         items.push({
           root: ch,
           origMat,
           beamMat,
+          barMesh: bar,
           orbMesh: orb,
           forkMesh: tip,
           parts: [
@@ -2976,11 +2981,19 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
       }
     },
     syncColors(dt = 0) {
-      // 动态区分“飞行弹道”（柔化路径光带）与“持续光束/激光”（完整饱满能量束），并推进残影骨骼动画
+      // 动态区分“飞行弹道”（柔化路径光带）与“持续光束/激光”（完整饱满波动丝带），同步长度与残影骨骼动画
       for (const item of items) {
         if (!item.root.visible || !item.beamMat) continue;
         const flying = Boolean(item.orbMesh?.visible || item.forkMesh?.visible);
         item.beamMat.uniforms.uMode.value = flying ? 1.0 : 0.0;
+        if (item.barMesh && item.beamMat.uniforms.uLen) {
+          item.beamMat.uniforms.uLen.value = Math.max(4.0, item.barMesh.scale.z || 18.0);
+        }
+      }
+      for (const l of laneItems) {
+        if (l.mesh.visible && l.wowMat?.uniforms?.uLen) {
+          l.wowMat.uniforms.uLen.value = Math.max(4.0, l.mesh.scale.z || 16.0);
+        }
       }
       if (dt > 0) {
         for (const sw of swappedGroups) {
@@ -3009,45 +3022,11 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
   };
 }
 
-// 首领施法时的地面法阵辉光 + 身体能量核心光晕（魔兽读条视觉反馈）。
+// 首领施法时的地面符文法阵（复用统一 Premultiplied Alpha Type 8 法阵）+ 身体能量核心光晕。
 function createBossCastAura(colorHex, glowTex, timeUniform) {
   const root = new THREE.Group();
-  const ringMat = new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(colorHex || 0xffaa44) },
-      uTime: timeUniform,
-      uPower: { value: 0 },
-    },
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -4,
-    polygonOffsetUnits: -4,
-    vertexShader: `
-      varying vec2 vUv;
-      void main() {
-        vUv = uv * 2.0 - 1.0;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }`,
-    fragmentShader: `
-      varying vec2 vUv;
-      uniform vec3 uColor;
-      uniform float uTime, uPower;
-      void main() {
-        float r = length(vUv);
-        if (r > 1.0 || uPower < 0.01) discard;
-        float a = atan(vUv.y, vUv.x);
-        float outer = exp(-abs(r - 0.90) * 26.0);
-        float inner = exp(-abs(r - 0.62) * 22.0) * (0.55 + 0.45 * cos(a * 8.0 + uTime * 3.5));
-        float swirl = 0.5 + 0.5 * sin(a * 6.0 - r * 14.0 + uTime * 5.0);
-        float glow = (outer * 1.1 + inner * 0.75 + smoothstep(0.95, 0.25, r) * 0.28 * swirl) * uPower;
-        vec3 col = mix(uColor, vec3(1.0, 0.96, 0.88), outer * 0.45);
-        gl_FragColor = vec4(col, clamp(glow * 0.82, 0.0, 0.95));
-        #include <colorspace_fragment>
-      }`,
-  });
+  const ringMat = createWowZoneDecalMaterial(timeUniform, colorHex || 0xffaa44, 8.0);
+  ringMat.uniforms.alpha.value = 0;
   const disk = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), ringMat);
   disk.position.y = 0.22;
   disk.renderOrder = 6;
@@ -3075,10 +3054,10 @@ function createBossCastAura(colorHex, glowTex, timeUniform) {
       root.position.set(x, y, z);
       const r = Math.max(3.6, radius * 1.55);
       disk.scale.setScalar(r);
-      ringMat.uniforms.uPower.value = smoothPower;
+      ringMat.uniforms.alpha.value = smoothPower * 0.88;
       halo.position.set(0, height * 0.55, 0);
       halo.scale.setScalar(height * (1.25 + 0.12 * Math.sin(timeUniform.value * 7.5)));
-      halo.material.opacity = smoothPower * 0.48;
+      halo.material.opacity = smoothPower * 0.42;
     },
   };
 }

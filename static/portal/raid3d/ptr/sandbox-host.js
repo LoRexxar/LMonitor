@@ -3,7 +3,8 @@
 // 后 32% 无缝退让露出底层真实日志 3D 战斗印证；Mode 1（完整录像）与机制练习完全交还原生引擎。
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=25';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=26';
+import { createHdrBloomComposer, createAdaptiveQuality } from './visual-fx.js?v=9';
 import { buildBossDemoData, computeBossDemoCamera, hasBossDemo } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
@@ -113,6 +114,8 @@ export function mountSandboxHost(container, {
 
   const renderer = new T.WebGLRenderer({ canvas: stage, antialias: !mobile, powerPreference: 'high-performance' });
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
+  const bloomComposer = createHdrBloomComposer(renderer);
+  const adaptiveQuality = createAdaptiveQuality({ initialTier: mobile ? 0 : 2 });
 
   let mode = initialMode ? 1 : 0;
   let chapter = clamp(initialChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
@@ -175,6 +178,7 @@ export function mountSandboxHost(container, {
     const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2);
     renderer.setPixelRatio(dpr);
     renderer.setSize(rect.width, rect.height, false);
+    bloomComposer.setSize(rect.width, rect.height, dpr);
     camera.aspect = rect.width / rect.height;
     camera.updateProjectionMatrix();
     wake(120);
@@ -749,6 +753,7 @@ export function mountSandboxHost(container, {
     if (stageEntry.skin?.enabled) {
       stageEntry.skin.sync(dt, tMs, camera, {
         highQuality: true,
+        shadows: adaptiveQuality.shadows,
         cutDepth: camMode !== 'auto' ? cd : 0,
         target: targetSpec,
         player: null,
@@ -756,7 +761,10 @@ export function mountSandboxHost(container, {
         paused: Boolean(media?.paused || media?.ended),
       });
     }
-    renderer.render(stageEntry.scene, camera);
+    const useBloom = Boolean(stageEntry.skin?.enabled && adaptiveQuality.bloom);
+    const rStart = performance.now();
+    bloomComposer.render(stageEntry.scene, camera, { bloom: useBloom, bloomStrength: 0.30, exposure: 1.05 });
+    adaptiveQuality.sample(performance.now() - rStart);
     drawSandboxHud(poses, activeIdx, activeRow, slot, frac, demoFrac, tMs, mediaTime, bossAction, raidState);
   }
 
@@ -970,6 +978,7 @@ export function mountSandboxHost(container, {
           m.dispose?.();
         }
       });
+      bloomComposer.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       layer.remove();

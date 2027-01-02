@@ -1,8 +1,15 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live31';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live37';
-import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics30';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live38';
+import {
+    createWowZoneDecalMaterial,
+    createSoftUnitRingMaterial,
+    createGroundVoidRayMaterial,
+    createCrystalVeinMaterial,
+    createWoWTargetRingMaterial,
+} from '../../portal/raid3d/ptr/visual-fx.js?v=9';
+import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics31';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -164,33 +171,38 @@ function ulatek(arena, track, entries, place, {eggModel, crest, drawWave}) {
     return draw;
 }
 
-// 复用二维机制判定和当前筛选。只有规则明确给出尺寸时才画范围，其他事件仅标出作用单位。
-function eventEffects(arena, track, entries) {
+// 复用二维机制判定和当前筛选。统一采用 visual-fx.js 暴雪 Premultiplied Alpha 贴花与光环着色器，
+// 确保日志 3D 讲解、录像、机制练习与后台战斗日志 3D 回放保持 100% 一致的视觉品质。
+function eventEffects(arena, track, entries, vfxTime) {
     const pools = new Map();
     const casts = track.casts.filter(row => entries.get(row[4])?.boss);
     const fans = (track.specials || []).filter(e => e.style==='fan');
     const yAxis = new T.Vector3(0,1,0);
-    function mark(type, pos, color, opacity, angle = 360) {
-        const key = type + angle;
-        let pool = pools.get(key);
+    const unitPlane = new T.PlaneGeometry(2,2).rotateX(-Math.PI/2);
+    const linkPlane = new T.PlaneGeometry(1,1).rotateX(-Math.PI/2);
+    function acquire(kind) {
+        let pool = pools.get(kind);
         if (!pool) {
-            const rad = angle*Math.PI/180;
-            const geometry = type === 'link' ? new T.PlaneGeometry(1,1) :
-                new T.RingGeometry(type === 'rim' ? .93 : 0, 1, 48, 1, -(Math.PI+rad)/2, rad);
-            geometry.rotateX(-Math.PI/2);
-            pool = {geometry, objects:[], used:0};
-            pools.set(key,pool);
+            pool = {objects:[], used:0};
+            pools.set(kind, pool);
         }
         let obj = pool.objects[pool.used++];
         if (!obj) {
-            obj = new T.Mesh(pool.geometry, new T.MeshBasicMaterial({transparent:true, depthWrite:false, side:T.DoubleSide}));
+            let mat;
+            if (kind === 'link') {
+                mat = createGroundVoidRayMaterial(vfxTime);
+                mat.uniforms.uWarn.value = 0.42;
+            } else if (kind === 'rim') {
+                mat = createSoftUnitRingMaterial(0x6cd5ff, vfxTime, {opacity: 0.90, innerR: 0.78, outerR: 0.94});
+            } else {
+                mat = createWowZoneDecalMaterial(vfxTime, 0x6cd5ff, kind === 'cone' ? 1.0 : 0.0);
+            }
+            obj = new T.Mesh(kind === 'link' ? linkPlane : unitPlane, mat);
+            obj.renderOrder = kind === 'rim' ? 6 : 4;
             pool.objects.push(obj);
             arena.add(obj);
         }
-        obj.position.copy(pos).setY(type === 'rim' ? .23 : .19);
         obj.visible = true;
-        obj.material.color.set(color);
-        obj.material.opacity = opacity;
         return obj;
     }
     function point(id) {
@@ -216,18 +228,31 @@ function eventEffects(arena, track, entries) {
             const center = e.target_id ? to : from;
             const color = e.color || '#6cd5ff';
             if (e.shape === 'line' && from && to) {
-                const link = mark('link',from,color,.86);
-                link.position.lerp(to,.5).setY(.38);
-                link.scale.set(.35,1,from.distanceTo(to));
-                link.rotation.y = Math.atan2(to.x-from.x,to.z-from.z);
+                const link = acquire('link');
+                const dist = from.distanceTo(to);
+                link.position.copy(from).lerp(to,.5).setY(.20);
+                link.scale.set(1.15, 1, dist);
+                link.rotation.set(0, Math.atan2(to.x-from.x,to.z-from.z), 0);
+                link.material.uniforms.uColor.value.set(color);
+                link.material.uniforms.uLen.value = Math.max(4, dist);
             } else if (e.shape === 'ring') {
                 for (const id of new Set([e.target_id, ...e.targets])) {
                     const pos = point(id);
-                    if (pos) mark('rim',pos,color,.98).scale.setScalar(1.9);
+                    if (pos) {
+                        const obj = acquire('rim');
+                        obj.position.copy(pos).setY(.22);
+                        obj.scale.setScalar(1.9);
+                        obj.material.color.set(color);
+                        obj.material.opacity = 0.92;
+                    }
                 }
             } else if (e.shape === 'pulse' && center) {
                 const phase = (time-e.t)/Math.max(1,e.end_t-e.t);
-                mark('rim',center,color,.9-.6*phase).scale.setScalar(1.3+phase*2.2);
+                const obj = acquire('rim');
+                obj.position.copy(center).setY(.22);
+                obj.scale.setScalar(1.3+phase*2.2);
+                obj.material.color.set(color);
+                obj.material.opacity = 0.9 - 0.6 * phase;
             } else if (e.shape === 'circle' || e.shape === 'cone') {
                 const cone = e.shape === 'cone', pos = cone ? from : center;
                 const radius = cone ? e.cone_range_yards : e.radius_yards;
@@ -240,11 +265,15 @@ function eventEffects(arena, track, entries) {
                     else if (to && !from.equals(to)) yaw = Math.atan2(to.x-from.x,to.z-from.z);
                     else continue;
                 }
-                for (const type of ['fill','rim']) {
-                    const obj = mark(type,pos,color,type === 'rim' ? .9 : .22,angle);
-                    obj.scale.setScalar(radius);
-                    obj.quaternion.setFromAxisAngle(yAxis,yaw);
-                }
+                const obj = acquire(cone ? 'cone' : 'circle');
+                obj.position.copy(pos).setY(.18);
+                obj.scale.setScalar(radius);
+                obj.quaternion.setFromAxisAngle(yAxis, cone ? yaw - Math.PI : yaw);
+                obj.material.uniforms.tint.value.set(color);
+                obj.material.uniforms.type.value = cone ? 1.0 : 0.0;
+                obj.material.uniforms.halfArc.value = (angle * Math.PI) / 360;
+                obj.material.uniforms.alpha.value = 0.88;
+                obj.material.uniforms.prog.value = 0.0;
             }
         }
         for (const pool of pools.values()) {
@@ -652,16 +681,23 @@ function coordinateFloor(arena) {
     return floor;
 }
 
-// 未收录模型的敌人只用有朝向的立体标记，避免显示成另一只首领。
-function enemyMarker(group, boss) {
+// 未收录模型的敌人使用统一切割晶簇着色器 + 魔兽目标朝向环，避免显示为塑料八面体或另一只首领。
+function enemyMarker(group, boss, vfxTime) {
     const color = boss ? 0xed7660 : 0xf4b764;
-    const shape = new T.Mesh(new T.OctahedronGeometry(1),new T.MeshStandardMaterial({color, roughness:.62}));
-    shape.position.y = 1.3;
-    const nose = new T.Mesh(new T.ConeGeometry(.32,1,4),new T.MeshBasicMaterial({color:0xffe4bd}));
-    nose.rotation.x = Math.PI/2;
-    nose.position.set(0,.32,1.1);
-    group.add(shape,nose);
-    group.scale.setScalar(boss ? 2.5 : 1.1);
+    const shape = new T.Mesh(
+        new T.OctahedronGeometry(0.95, 0),
+        createCrystalVeinMaterial(color, vfxTime, {emissiveBoost: 1.05})
+    );
+    shape.scale.set(0.75, 1.35, 0.75);
+    shape.position.y = 1.45;
+    const targetRing = new T.Mesh(
+        new T.PlaneGeometry(3.0, 3.0).rotateX(-Math.PI/2),
+        createWoWTargetRingMaterial(color, vfxTime)
+    );
+    targetRing.position.y = 0.14;
+    targetRing.renderOrder = 5;
+    group.add(shape, targetRing);
+    group.scale.setScalar(boss ? 2.5 : 1.15);
 }
 
 export async function createScene({actors, track, duration, deaths, events:mechanicEvents, signal, pixelRequested, progress, redraw, select, jump, togglePlayback, onLost}) {
@@ -749,7 +785,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             }
         });
         const [room]=await Promise.all([
-            custom ? import('../../portal/raid3d/raid-grounds.js?v=tactics31') : null,
+            custom ? import('../../portal/raid3d/raid-grounds.js?v=tactics32') : null,
             custom && pixelRequested ? Promise.race([models,pixelRequested]) : models
         ]);
         signal.throwIfAborted();
@@ -767,10 +803,11 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 }
             });
         }
+        const vfxTime = {value: 0};
         const special = scene.key === 78
             ? ulatek(arena, track, entries, place, await import('../../portal/raid3d/ultrax.js?v=log1')) : null;
         signal.throwIfAborted();
-        const effects = eventEffects(arena, track, entries);
+        const effects = eventEffects(arena, track, entries, vfxTime);
         const venom = track.scene.key && track.specials?.length ? venomEffects(arena, entries, track.specials, ground?.effect) : null;
         const hud = markers(overlay.getContext('2d'), camera, entries, inputs.signal);
         const updateCamera = controls(overlay, camera, entries, {redraw, select, jump, togglePlayback,
@@ -816,7 +853,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                     entry.hp = p.max > 0 ? clamp(p.hp / p.max,0,1) : null;
                     group.visible = !entry.stale || p.dead;
                     if (group.visible && entry.marker && !group.children.length)
-                        entry.pose = entry.sculpted ? ground.mount(group,entry.npcId,p.id) : enemyMarker(group,entry.boss);
+                        entry.pose = entry.sculpted ? ground.mount(group,entry.npcId,p.id) : enemyMarker(group,entry.boss,vfxTime);
                     if (group.visible) entry.pose?.(time,entry.dead);
                     entry.facing = p.facing;
                     group.rotation.y = p.facing == null ? Math.atan2(-group.position.x,-group.position.z) : p.facing+Math.PI;
@@ -825,6 +862,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                     if (group.visible && !entry.npc) count++;
                 }
                 G.time = time;
+                vfxTime.value = time * 0.001;
                 const missing = updateCamera(G, entries.get(selectedId));
                 if (fallback) fallback.position.set(Math.round(camera.position.x/5)*5,0,Math.round(camera.position.z/5)*5);
                 const pixel=ground && (frame.style==='pixel' || !skin);

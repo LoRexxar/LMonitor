@@ -1,23 +1,21 @@
 // 只按本场时钟取样，暂停、倒拖和换视角都不会改变机制状态。
 import * as T from '../../portal/raid3d/three.module.min.js';
+import {createInstancedEffectMaterial} from '../../portal/raid3d/ptr/visual-fx.js?v=9';
 
 const colors = {lime:0x95ff43, red:0xff3656, violet:0xc084ff, gold:0xffd65a,
     blue:0x51e6ff, fire:0xff7227, white:0xf7fcff, grey:0xaebad0};
 const tau = 2*Math.PI;
 
-// 同形状共享网格和材质，尤其是全团头顶的球，避免每颗球单独一次绘制。
-function painter(arena) {
+// 同形状共享网格和材质，统一接入 visual-fx.js 实例化着色器（告别所有纯色塑料圈/方条/晶块/传送门）。
+function painter(arena, vfxTime) {
     const batches = new Map(), pose = new T.Object3D(), tint = new T.Color();
     function draw(key, geometry, alpha, color, x, y, z, w, h=w, d=w, yaw=0) {
         let batch = batches.get(key);
         if (!batch) {
-            const props={transparent:true,opacity:alpha,depthWrite:false,side:T.DoubleSide,toneMapped:false};
-            const material=key==='crystal'||key==='blade'?
-                new T.MeshPhongMaterial({...props,flatShading:true,shininess:42,specular:0xddefff}):
-                new T.MeshBasicMaterial(props);
-            // 视角相关的薄膜高光和冷暖折射色，保留泡内单位及地面边线的可见性。
-            if(key==='film' || key==='halo') {
-                material.side=T.FrontSide;
+            let material;
+            if (key==='film' || key==='halo') {
+                const props={transparent:true,opacity:alpha,depthWrite:false,side:T.FrontSide,toneMapped:false};
+                material = new T.MeshBasicMaterial(props);
                 material.onBeforeCompile=shader=>{
                     const vary='varying vec3 faceNormal, sight;\n';
                     shader.vertexShader=vary+shader.vertexShader.replace('#include <project_vertex>',
@@ -34,6 +32,10 @@ function painter(arena) {
                          #include <opaque_fragment>`);
                 };
                 material.customProgramCacheKey=()=>key;
+            } else {
+                const kind = key==='crystal'||key==='blade'||key==='orb'||key==='shield'||key==='veil'||key==='gate'||key==='curl'||key==='bar'
+                    ? key : 'arc';
+                material = createInstancedEffectMaterial(kind, vfxTime, alpha);
             }
             batch={used:0,parts:[],shape:geometry(),material};
             batches.set(key,batch);
@@ -83,8 +85,7 @@ function painter(arena) {
         bar((x+x2)/2,(z+z2)/2,Math.atan2(x2-x,z2-z),Math.hypot(x2-x,z2-z),width,color,.8);
     }
     function orb(x,y,z,r,color) {
-        draw('orb',()=>new T.SphereGeometry(1,14,10),.98,color,x,y,z,r);
-        draw('shine',()=>new T.SphereGeometry(1,8,6),.87,'white',x-r*.33,y+r*.69,z+r*.36,r*.25);
+        draw('orb',()=>new T.SphereGeometry(1,16,12),.96,color,x,y,z,r);
     }
     function dome(x,z,r,color) {
         draw('shield',()=>new T.SphereGeometry(1,24,12,0,tau,0,Math.PI/2),.25,color,x,.24,z,r,1.3*r,r);
@@ -122,7 +123,8 @@ export function bindMechanics(select, cues, jump, signal) {
 }
 
 export function venomEffects(arena, entries, cues, effect) {
-    const {reset,flush,ring,bar,link,orb,dome,draw}=painter(arena);
+    const vfxTime = {value: 0};
+    const {reset,flush,ring,bar,link,orb,dome,draw}=painter(arena, vfxTime);
     // 装饰只取当前有效事件，不修改原有判定圈、命中记录与训练结算。
     function detail(e,x,z,from,age,f) {
         const {style,color,r,label}=e, t=age*.001;
@@ -208,6 +210,7 @@ export function venomEffects(arena, entries, cues, effect) {
         }
     }
     return ({time,ready,layers,selectedId,selectedPlayers,practiceCues})=>{
+        vfxTime.value = time * 0.001;
         reset();
         const labels = new Set();
         let inner=0, toxin=0, unknown=0, green=0, purple=0;

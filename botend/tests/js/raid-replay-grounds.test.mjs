@@ -9,9 +9,10 @@ const src=text=>'data:text/javascript;base64,'+Buffer.from(text).toString('base6
 const core=src(read('three.core.min.js'));
 const T=await import(core);
 const moduleCode=file=>read(file).replace('./three.module.min.js',core);
+const visualFx=src(read('ptr/visual-fx.js').replace('../three.module.min.js',core));
 const {buildGround}=await import(src(moduleCode('raid-grounds.js')
     .replace(/\.\/raid-pixel\.js\?v=\w+/,src(moduleCode('raid-pixel.js')))
-    .replace(/\.\/raid-figures\.js\?v=\w+/,src(moduleCode('raid-figures.js')))));
+    .replace(/\.\/raid-figures\.js\?v=\w+/,src(moduleCode('raid-figures.js').replace(/\.\/ptr\/visual-fx\.js\?v=\w+/,visualFx)))));
 
 for(const [key,npc,adds] of [[3379,252959,[253032,253180,257892]],[3513,267861,[268190,268192,268194,268201,268181]]]) {
     test(key+' 场地、首领动作、随从和练习目标共用坐标，拖动后能还原',()=>{

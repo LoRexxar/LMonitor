@@ -2311,7 +2311,8 @@ export function createWowZoneDecalMaterial(timeUniform, initialTint = 0x4df5a8, 
  */
 export function upgradeSharedZoneDecalShader(material) {
   const orig = material?.fragmentShader;
-  if (!orig?.includes('floor(v*110.') || !material.uniforms?.halfArc) return null;
+  if (!material?.isShaderMaterial || !orig || !material.uniforms?.halfArc || !material.uniforms?.tint || !material.uniforms?.type) return null;
+  if (orig === WOW_ZONE_FRAG_V2) return null;
   const origBlending = material.blending;
   const origSrc = material.blendSrc;
   const origDst = material.blendDst;
@@ -3076,6 +3077,290 @@ export function createVenomHeartMaterial(timeUniform = null) {
         vec3 pulseCol = mix(vec3(1.15, 0.18, 0.28), vec3(0.75, 1.05, 0.25), smoothstep(0.62, 0.92, t2.g) * 0.55);
         vec3 col = flesh + pulseCol * (vein * 0.95 * beat) + vec3(1.0, 0.42, 0.52) * (fres * 0.72 + spec * 0.55);
         gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/**
+ * 构建单网格双正交波动丝带几何体（合并水平+垂直两张分段平面，沿 Z 轴 [-0.5, 0.5]），
+ * 让 12.2 实战录像与机制练习的 stage.js 光束/弹道直接单网格替换为与沙盘完全一致的波动能量丝带。
+ */
+export function createCrossedRibbonGeometry(width = 1.05, segs = 24) {
+  const g1 = new THREE.PlaneGeometry(width, 1, 1, segs).rotateX(-Math.PI / 2);
+  const g2 = new THREE.PlaneGeometry(width, 1, 1, segs).rotateX(-Math.PI / 2).rotateZ(Math.PI / 2);
+  const pos1 = g1.attributes.position.array, pos2 = g2.attributes.position.array;
+  const uv1 = g1.attributes.uv.array, uv2 = g2.attributes.uv.array;
+  const idx1 = g1.index.array, idx2 = g2.index.array;
+  const vCount = g1.attributes.position.count;
+
+  const pos = new Float32Array(pos1.length + pos2.length);
+  pos.set(pos1, 0); pos.set(pos2, pos1.length);
+  const uv = new Float32Array(uv1.length + uv2.length);
+  uv.set(uv1, 0); uv.set(uv2, uv1.length);
+  const idx = new Uint16Array(idx1.length + idx2.length);
+  idx.set(idx1, 0);
+  for (let i = 0; i < idx2.length; i++) idx[idx1.length + i] = idx2[i] + vCount;
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  merged.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  merged.setIndex(new THREE.BufferAttribute(idx, 1));
+  g1.dispose();
+  g2.dispose();
+  return merged;
+}
+
+/**
+ * 实例化批处理统一材质工厂（兼容 THREE.InstancedMesh `instanceColor`），
+ * 让 12.1 日志 3D 讲解/录像/练习及后台战斗日志 3D 回放（combat_replay_venom.js）全部圈、条、球、盾、晶簇、门与全站共用同一套视觉语言。
+ */
+export function createInstancedEffectMaterial(kind, timeUniform = null, alpha = 0.9) {
+  const spellTex = createSpellNoiseTexture();
+  const uTime = timeUniform || { value: 0 };
+  const commonHead = `
+    varying vec2 vUv;
+    varying vec3 vN, vV, vLocal, vInstCol;
+    void main() {
+      vUv = uv;
+      vLocal = position;
+      #ifdef USE_INSTANCING_COLOR
+        vInstCol = instanceColor;
+      #else
+        vInstCol = vec3(1.0);
+      #endif
+      vec4 mv = vec4(position, 1.0);
+      #ifdef USE_INSTANCING
+        mv = instanceMatrix * mv;
+        vec3 nWorld = mat3(instanceMatrix) * normal;
+      #else
+        vec3 nWorld = normal;
+      #endif
+      mv = modelViewMatrix * mv;
+      vN = normalize(normalMatrix * nWorld);
+      vV = normalize(-mv.xyz);
+      gl_Position = projectionMatrix * mv;
+    }`;
+
+  if (kind === 'crystal' || kind === 'blade') {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+      transparent: alpha < 0.98,
+      depthWrite: alpha >= 0.95,
+      side: THREE.DoubleSide,
+      vertexShader: commonHead,
+      fragmentShader: `
+        varying vec3 vN, vV, vLocal, vInstCol;
+        uniform float uTime, uAlpha;
+        uniform sampler2D uSpellTex;
+        void main() {
+          vec3 fN = normalize(cross(dFdx(vLocal), dFdy(vLocal)));
+          vec3 n = normalize(mix(normalize(vN), fN, 0.55));
+          vec3 v = normalize(vV);
+          float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
+          float fres = pow(1.0 - ndv, 2.2);
+          vec3 lightDir = normalize(vec3(-0.55, 0.72, 0.42));
+          float diff = max(dot(n, lightDir), 0.0) * 0.55 + 0.30;
+          float spec = pow(max(dot(reflect(-lightDir, n), v), 0.0), 28.0);
+          vec3 t1 = texture2D(uSpellTex, vec2(vLocal.x * 0.9 + vLocal.z * 0.9, vLocal.y * 0.8 - uTime * 0.16)).rgb;
+          float vein = smoothstep(0.32, 0.78, t1.g);
+          vec3 deepCore = vInstCol * 0.12 + vec3(0.015, 0.02, 0.04);
+          vec3 body = mix(deepCore, vInstCol * (0.28 + 0.55 * diff), 0.38 + 0.45 * ndv);
+          vec3 hot = mix(vInstCol * 1.15, vec3(0.98, 0.99, 1.0), 0.38);
+          vec3 col = body + vInstCol * (vein * 0.44 + fres * 0.45) + hot * (pow(fres, 2.5) * 0.38 + spec * 0.55);
+          gl_FragColor = vec4(col, uAlpha);
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
+
+  if (kind === 'orb') {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: commonHead,
+      fragmentShader: `
+        varying vec3 vN, vV, vLocal, vInstCol;
+        uniform float uTime, uAlpha;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float ndv = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+          float fres = pow(1.0 - ndv, 2.1);
+          vec3 n = texture2D(uSpellTex, vec2(atan(vLocal.z, vLocal.x) * 0.45 + uTime * 0.18, vLocal.y * 0.65 - uTime * 0.25)).rgb;
+          vec3 deep = vInstCol * 0.22 + vec3(0.01, 0.01, 0.025);
+          vec3 hot = mix(vInstCol * 1.25, vec3(1.0, 0.97, 0.92), 0.42);
+          vec3 col = mix(deep, vInstCol * 1.08, 0.35 + 0.65 * n.g) + hot * (pow(ndv, 3.2) * 0.55 + fres * 0.78);
+          gl_FragColor = vec4(col, clamp((0.68 + fres * 0.32) * uAlpha, 0.0, 0.96));
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
+
+  if (kind === 'shield') {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      vertexShader: commonHead,
+      fragmentShader: `
+        varying vec3 vN, vV, vLocal, vInstCol;
+        uniform float uTime, uAlpha;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+          float edge = pow(1.0 - ndv, 2.5);
+          vec3 p = normalize(vLocal);
+          vec3 flow = texture2D(uSpellTex, vec2(atan(p.z, p.x) * 0.48 + uTime * 0.05, p.y * 1.6 - uTime * 0.22)).rgb;
+          float baseRim = smoothstep(0.18, 0.0, vLocal.y);
+          vec3 hot = mix(vInstCol * 1.2, vec3(0.95, 0.99, 1.0), 0.42);
+          vec3 col = vInstCol * (0.06 + 0.08 * flow.r + edge * 0.62) + hot * (edge * 0.68 + baseRim * 0.72);
+          float aOut = clamp((0.06 + 0.66 * edge + 0.50 * baseRim) * max(0.75, uAlpha * 2.4), 0.0, 0.84);
+          gl_FragColor = vec4(col, aOut);
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
+
+  if (kind === 'veil') {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      vertexShader: commonHead,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying vec3 vInstCol;
+        uniform float uTime, uAlpha;
+        uniform sampler2D uSpellTex;
+        void main() {
+          vec2 d = vUv * 2.0 - 1.0;
+          float r = length(d);
+          if (r > 1.0) discard;
+          float a = atan(d.y, d.x);
+          float turn = a + 3.0 * log(r * 4.5 + 1.0) - uTime * 1.4;
+          vec3 n = texture2D(uSpellTex, vec2(turn / 6.2831853 * 2.0, r * 1.5 - uTime * 0.3)).rgb;
+          float arms = pow(max(0.0, 0.5 + 0.5 * cos(3.0 * turn + (n.r - 0.5) * 2.2)), 2.2);
+          float horizon = smoothstep(0.45, 0.15, r);
+          float rim = exp(-abs(r - 0.74) * 14.0) * (0.65 + 0.55 * n.g);
+          float outer = 1.0 - smoothstep(0.78, 1.0, r);
+          float shadowA = clamp((horizon * 0.92 + (1.0 - horizon) * 0.52) * outer, 0.0, 0.94);
+          vec3 hot = mix(vInstCol * 1.3, vec3(0.95, 0.92, 1.0), 0.38);
+          vec3 glow = (vInstCol * (arms * 0.68 * (1.0 - horizon * 0.75) + rim * 0.72) + hot * (rim * 0.72)) * outer;
+          gl_FragColor = vec4(vec3(0.01, 0.004, 0.02) * shadowA + glow, clamp(shadowA + rim * 0.62 * outer, 0.0, 0.95));
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
+
+  if (kind === 'gate' || kind === 'curl') {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      vertexShader: commonHead,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying vec3 vN, vV, vInstCol;
+        uniform float uTime, uAlpha;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+          float soft = pow(ndv, 0.72);
+          vec3 n1 = texture2D(uSpellTex, vec2(vUv.x * 4.0 - uTime * 0.42, vUv.y * 1.5)).rgb;
+          float wisp = clamp(n1.r * n1.g * 2.4 + n1.g * 0.35, 0.0, 1.0);
+          float core = exp(-pow((vUv.y - 0.5) * 3.8, 2.0));
+          float darkA = clamp(0.42 * soft * uAlpha, 0.0, 0.62);
+          vec3 darkInk = mix(vec3(0.015, 0.008, 0.032), vInstCol * 0.14, 0.35);
+          vec3 hot = mix(vInstCol * 1.22, vec3(1.0, 0.96, 0.90), 0.32);
+          vec3 glow = (vInstCol * (wisp * 0.78 + core * 0.46) + hot * (core * wisp * 0.72)) * soft * uAlpha;
+          gl_FragColor = vec4(darkInk * darkA + glow, clamp(darkA + (wisp * 0.42 + core * 0.40) * soft * uAlpha, 0.0, 0.92));
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
+
+  if (kind === 'bar') {
+    return new THREE.ShaderMaterial({
+      uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      vertexShader: commonHead,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying vec3 vInstCol;
+        uniform float uTime, uAlpha;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float ax = abs(vUv.x - 0.5) * 2.0;
+          float endFade = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+          vec3 n1 = texture2D(uSpellTex, vec2(vUv.y * 3.0 - uTime * 1.2, vUv.x * 1.8)).rgb;
+          float rail = smoothstep(0.95, 0.62, ax) * smoothstep(0.35, 0.68, ax);
+          float core = exp(-ax * ax * 10.0) * (0.45 + 0.75 * n1.g);
+          float shadowA = clamp((1.0 - smoothstep(0.72, 1.0, ax)) * 0.52 * endFade * uAlpha, 0.0, 0.72);
+          vec3 darkInk = mix(vec3(0.015, 0.008, 0.028), vInstCol * 0.14, 0.35);
+          vec3 hot = mix(vInstCol * 1.22, vec3(1.0, 0.96, 0.90), 0.32);
+          vec3 glow = (vInstCol * (rail * 0.52 + core * 0.75) + hot * (core * 0.55 + rail * 0.35)) * endFade * uAlpha;
+          gl_FragColor = vec4(darkInk * shadowA + glow, clamp(shadowA + (rail * 0.45 + core * 0.52) * endFade * uAlpha, 0.0, 0.92));
+          #include <colorspace_fragment>
+        }`,
+    });
+  }
+
+  // 默认：地面圆圈/扇形/外环（arc* / ripple*，Premultiplied Alpha 暗墨包边 + 法术丝缕，绝不发灰过曝）
+  return new THREE.ShaderMaterial({
+    uniforms: { uTime, uAlpha: { value: alpha }, uSpellTex: { value: spellTex } },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: commonHead,
+    fragmentShader: `
+      varying vec3 vLocal, vInstCol;
+      uniform float uTime, uAlpha;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float r = length(vLocal.xz);
+        float a = atan(vLocal.x, vLocal.z) / 6.2831853 + 0.5;
+        vec3 n = texture2D(uSpellTex, vec2(a * 3.0 + uTime * 0.06, r * 1.6 - uTime * 0.22)).rgb;
+        float isRim = step(0.45, uAlpha);
+        float rimBand = smoothstep(0.86, 0.96, r);
+        float shadowA = clamp(mix(0.14 + 0.12 * n.r, 0.52 + 0.25 * rimBand, isRim) * min(1.0, uAlpha * 1.25), 0.0, 0.78);
+        vec3 darkInk = mix(vec3(0.014, 0.010, 0.028), vInstCol * 0.14, 0.40);
+        vec3 hot = mix(vInstCol * 1.18, vec3(1.0, 0.96, 0.90), 0.22);
+        vec3 glow = mix(
+          vInstCol * (0.20 * n.g + rimBand * 0.45),
+          vInstCol * (0.55 + 0.35 * n.g) + hot * 0.36,
+          isRim
+        ) * min(1.0, uAlpha * 1.15);
+        float outA = clamp(shadowA + mix(0.18 + rimBand * 0.4, 0.76, isRim) * uAlpha, 0.0, 0.92);
+        gl_FragColor = vec4(darkInk * shadowA + glow, outA);
         #include <colorspace_fragment>
       }`,
   });

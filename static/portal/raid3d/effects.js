@@ -3,7 +3,7 @@ import * as T from './three.module.min.js';
 // 地面预警沿用每场战斗的半径、扇区和时间函数，只替换表面着色与边缘采样。
 function refineDecal(material) {
   const source = material?.fragmentShader;
-  if (!source?.includes('floor(v*110.') || !material.uniforms.halfArc) return;
+  if (!source?.includes('floor(v*110.') || source.includes('uSpellTex') || !material.uniforms.halfArc) return;
   material.fragmentShader = source
     .replace('floor(v*110.+.5)/110.', 'v')
     .replace('k+.006', 'k+max(.002, fwidth(x)*.85)')

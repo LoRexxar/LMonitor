@@ -15,9 +15,10 @@ import {
   applyRealisticArenaFloorShader,
   upgradeSharedZoneDecalShader,
   createSoftUnitRingMaterial,
+  createWoWTargetRingMaterial,
   createVenomHeartMaterial,
   createRunicAuraRingMaterial,
-} from './ptr/visual-fx.js?v=8';
+} from './ptr/visual-fx.js?v=9';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -665,11 +666,52 @@ export async function attachReal3dSkin(engine, scanned, {
   }
   skinRoot.add(arenaRoot);
 
+  let enabled = true;
   const zoneUpgrades = [];
-  for (const zm of scanned.zoneMeshes || []) {
-    const upg = upgradeSharedZoneDecalShader(zm.material);
-    if (upg) zoneUpgrades.push(upg);
+  const upgradedZoneMats = new WeakSet();
+  const orbRingSwaps = [];
+  const orbRingSeen = new WeakSet();
+  function tryUpgradeSceneChild(ch) {
+    if (!ch) return;
+    if (ch.isMesh && ch.material?.isShaderMaterial && !upgradedZoneMats.has(ch.material)) {
+      const upg = upgradeSharedZoneDecalShader(ch.material);
+      if (upg) {
+        upgradedZoneMats.add(ch.material);
+        ch.material.polygonOffset = true;
+        ch.material.polygonOffsetFactor = -3;
+        ch.material.polygonOffsetUnits = -3;
+        ch.renderOrder = 4;
+        upg.setReal3d(enabled);
+        zoneUpgrades.push(upg);
+      }
+    }
+    if (ch.children?.length >= 2) {
+      const [core, ring] = ch.children;
+      if (core?.geometry?.type === 'SphereGeometry' && ring?.geometry?.type === 'TorusGeometry' &&
+          ring.material && !orbRingSeen.has(ring)) {
+        orbRingSeen.add(ring);
+        const origMat = ring.material;
+        const hex = origMat.color?.getHex?.() ?? 0x62d9ff;
+        const wowMat = createRunicAuraRingMaterial(hex, vfxTime, 0.88);
+        orbRingSwaps.push({ mesh: ring, origMat, wowMat });
+        if (enabled) ring.material = wowMat;
+      }
+    }
   }
+  for (const zm of scanned.zoneMeshes || []) tryUpgradeSceneChild(zm);
+  let seenSceneChildren = 0;
+
+  // 12.1 统一魔兽目标圈（主首领红圈 + 走位/机制练习玩家青金定位环），与 12.2 ptr-skin 共用同一套着色器组件。
+  const targetRingGeo = new THREE.PlaneGeometry(3.0, 3.0).rotateX(-Math.PI / 2);
+  const bossTargetMat = createWoWTargetRingMaterial(0xff4636, vfxTime);
+  const bossTargetMesh = new THREE.Mesh(targetRingGeo, bossTargetMat);
+  bossTargetMesh.renderOrder = 6;
+  bossTargetMesh.visible = false;
+  const playerTargetMat = createWoWTargetRingMaterial(0x52ffea, vfxTime);
+  const playerTargetMesh = new THREE.Mesh(targetRingGeo, playerTargetMat);
+  playerTargetMesh.renderOrder = 7;
+  playerTargetMesh.visible = false;
+  skinRoot.add(bossTargetMesh, playerTargetMesh);
 
   const abyssFloor = new THREE.Mesh(
     new THREE.CircleGeometry(260, 48).rotateX(-Math.PI / 2),
@@ -883,6 +925,7 @@ export async function attachReal3dSkin(engine, scanned, {
     footRing.position.y = 0.15;
     footRing.renderOrder = 5;
     actor.root.add(footRing);
+    actor.footRing = footRing;
     actor.mixer.update((slot.idx * 0.37) % 3.0);
     slot.actor = actor;
   }
@@ -900,7 +943,6 @@ export async function attachReal3dSkin(engine, scanned, {
     for (const ch of group.children) ch.visible = vis;
   }
 
-  let enabled = true;
   let lastPerf = performance.now();
   let lastSimTime = -1;
   let elapsedSec = 0;
@@ -917,6 +959,7 @@ export async function attachReal3dSkin(engine, scanned, {
     lighting.enable(enabled);
     shots?.enable(enabled);
     for (const u of zoneUpgrades) u.setReal3d(enabled);
+    for (const sw of orbRingSwaps) sw.mesh.material = enabled ? sw.wowMat : sw.origMat;
     for (const o of scanned.voxelArena) o.visible = !enabled;
     for (const e of scanned.npcEntries) {
       const mk = modelKeyForNpc(e);
@@ -1062,7 +1105,12 @@ export async function attachReal3dSkin(engine, scanned, {
 
     if (lastSyncedToken === frameToken) return;
     lastSyncedToken = frameToken;
+    while (seenSceneChildren < scene.children.length) {
+      tryUpgradeSceneChild(scene.children[seenSceneChildren++]);
+    }
     contacts.mesh.count = 0;
+    bossTargetMesh.visible = false;
+    playerTargetMesh.visible = false;
 
     for (const e of scanned.npcEntries) if (e.shadow) e.shadow.visible = false;
     for (const s of raiderSlots) if (s.shadow) s.shadow.visible = false;
@@ -1145,6 +1193,12 @@ export async function attachReal3dSkin(engine, scanned, {
       actor.hasLast = true;
       // 读条末尾蓄力，结算后快速落下并回正。改动模型局部姿势，不移动判定中心。
       const isDead = vg.rotation.x < -0.5;
+      if (i === 0 && !isDead && !logRoster) {
+        bossTargetMesh.visible = true;
+        bossTargetMesh.position.set(vg.position.x, 0.19, vg.position.z);
+        bossTargetMesh.rotation.y = actor.smoothYaw;
+        bossTargetMesh.scale.setScalar(clamp(actor.shadowRadius * 0.80, 2.6, 5.8));
+      }
       if (i===0 && engine.G.lessonShells) {
         const cast=engine.G.lessonLens && !isDead && B.casts.find(([a,b,spell,,who])=>
           who===0 && (spell===1298367 || spell===1295905 || spell===1300751) && a<=simTime && simTime<b+420);
@@ -1181,6 +1235,13 @@ export async function attachReal3dSkin(engine, scanned, {
       contacts.place(vg.position, 1.42 * vg.scale.x);
       const isDead = Math.abs(vg.rotation.z) > 0.7;
       const isHero = engine.G.mode === 'walk' && engine.G.selected === r.playerId;
+      if (r.actor.footRing) r.actor.footRing.visible = !isDead && !isHero;
+      if (isHero && !isDead) {
+        playerTargetMesh.visible = true;
+        playerTargetMesh.position.set(vg.position.x, 0.21, vg.position.z);
+        playerTargetMesh.rotation.y = vg.rotation.y;
+        playerTargetMesh.scale.setScalar(1.48);
+      }
 
       if ((engine.G.lessonLens || events.loggedOnly) && simDeltaMs>240) {
         r.actor.smoothYaw=vg.rotation.y;
@@ -1302,6 +1363,14 @@ export async function attachReal3dSkin(engine, scanned, {
     lighting.dispose();
     bloomComposer?.dispose();
     shots?.dispose();
+    for (const u of zoneUpgrades) u.setReal3d(false);
+    for (const sw of orbRingSwaps) {
+      sw.mesh.material = sw.origMat;
+      sw.wowMat.dispose();
+    }
+    targetRingGeo.dispose();
+    bossTargetMat.dispose();
+    playerTargetMat.dispose();
     contacts.mesh.dispose();
     renderer.localClippingEnabled = origLocalClipping;
     renderer.toneMapping = origToneMapping;
