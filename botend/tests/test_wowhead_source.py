@@ -235,6 +235,32 @@ class WowheadSourceTests(SimpleTestCase):
         with self.assertRaisesRegex(ValueError, "图片减少"):
             check_blocks(fixed, block('<img src="https://wow.zamimg.com/a.jpg">' * 2), fetching=True)
 
+    def test_faction_conversion_is_local_and_does_not_offset_lost_photos(self):
+        prefix = "https://oss.wowdaily.cn/portal/articles/wowhead/example/"
+        images = [prefix + "333a16c1df357143.jpg", prefix + "acdc543cb207483b.jpg",
+                  "https://wow.zamimg.com/images/wow/icons/small/side_alliance.jpg"]
+        icons = [f'<img class="wh-inline-icon" src="{url}">' for url in images]
+        photos = [f'<img src="{prefix}{key}.jpg">' for key in ("f86b5474814d4b6e", "507f1d01d3f5f4e4")]
+        guide = '<img class="wh-inline-icon" src="https://wow.zamimg.com/images/wow/icons/small/other.jpg">'
+
+        def body(cells, extras):
+            rows = "".join(f"<tr><td>{value}</td><td></td></tr>" for value in cells)
+            return [{"type": "html", "html": INTRO + "<table>" + rows + "</table>" + "".join(extras)}]
+
+        old = body(icons, photos)
+        labels = ["联盟", "部落", "联盟"]
+        new = body(labels, photos + [guide])
+        check_blocks(new, old, fetching=True)
+        with self.assertRaises(ValueError):
+            check_blocks(new, old)
+        for wrong in (body(["部落", "联盟", "联盟"], photos + [guide]),
+                      body(["联盟", "部落", "其他"], photos + [guide]),
+                      body(labels, [photos[0], guide])):
+            with self.assertRaises(ValueError):
+                check_blocks(wrong, old, fetching=True)
+        with self.assertRaises(ValueError):
+            check_blocks(body(["联盟"], photos), body([guide], photos), fetching=True)
+
     def test_scan_persists_new_pair_together(self):
         monitor = PortalArticleTranslateMonitor(Mock(), None)
         for same in (True, False):

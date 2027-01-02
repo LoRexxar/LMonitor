@@ -94,6 +94,50 @@ def invalid(root):
     return ""
 
 
+def _compare_faction_icons(old, new):
+    """仅在抓取比较副本中，把已知阵营图与同一位置的纯文字视为等价。"""
+    from .article_image_service import _is_managed_article_image_url
+    from .wowhead_tables import FACTIONS
+
+    if not old.select_one("td > img.wh-inline-icon[src]"):
+        return
+    urls = {f"https://wow.zamimg.com/images/wow/icons/small/{key}.jpg": FACTIONS[key]
+            for key in ("side_alliance", "side_horde")}
+    managed = {hashlib.sha1(url.encode()).hexdigest()[:16] + ".jpg": label for url, label in urls.items()}
+
+    def faction(image):
+        src = image["src"]
+        if _is_managed_article_image_url(src):
+            path = urlsplit(src).path
+            if re.fullmatch(r"/portal/articles/wowhead/[^/]+/[0-9a-f]{16}\.jpg", path):
+                return managed.get(path.rsplit("/", 1)[1])
+        return urls.get(src)
+
+    def cells(root):
+        for i, table in enumerate(root.find_all("table")):
+            rows = (r for r in table.find_all("tr") if r.find_parent("table") is table)
+            for j, row in enumerate(rows):
+                for k, cell in enumerate(row.find_all(["td", "th"], recursive=False)):
+                    yield (i, j, k), cell
+
+    current = dict(cells(new))
+    for position, cell in cells(old):
+        if cell.name != "td" or cell.get_text(strip=True) or len(cell.find_all(True)) != 1:
+            continue
+        image = cell.select_one("img.wh-inline-icon[src]")
+        label = faction(image) if image else None
+        if not label:
+            continue
+        target = current.get(position)
+        if target and target.name == "td":
+            if not target.find(True) and target.get_text(strip=True) == label:
+                image.replace_with(label)
+                continue
+            if any(faction(img) == label for img in target.select("img.wh-inline-icon[src]")):
+                continue
+        raise ValueError("原阵营图在同格缺少对应图标或文字")
+
+
 def check_blocks(blocks, previous=None, *, fetching=False):
     from .article_image_service import wowhead_image_allowed
 
@@ -117,6 +161,7 @@ def check_blocks(blocks, previous=None, *, fetching=False):
             # 仅校验副本。复用已知误吞闭标签、行直属伪链接的严格复原规则。
             from .wowhead_tables import _restore_cell_links
             _restore_cell_links(old)
+            _compare_faction_icons(old, root)
             layouts = list(root.select("div.wh-layout-table"))
             for table in old.find_all("table"):
                 if not layouts or table.find(["tr", "td", "th", "table"]):
@@ -139,6 +184,10 @@ def check_blocks(blocks, previous=None, *, fetching=False):
             if not wowhead_image_allowed(image["src"], include_managed=True):
                 image.decompose()
         before, after = counts(old), counts(root)
+        if fetching:
+            # 攻略等行内图标增加不能抵消正文图片减少。
+            for node, metrics in ((old, before), (root, after)):
+                metrics["正文图片"] = len(node.select("img[src]:not(.wh-inline-icon)"))
         if not invalid(old):
             before["表格行"] = len(old.find_all("tr"))
             after["表格行"] = len(root.find_all("tr"))
