@@ -3,8 +3,8 @@
 // 后 32% 无缝退让露出底层真实日志 3D 战斗印证；Mode 1（完整录像）与机制练习完全交还原生引擎。
 import * as T from '../three.module.min.js';
 import { create } from './stage.js?v=6';
-import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=26';
-import { createHdrBloomComposer, createAdaptiveQuality } from './visual-fx.js?v=9';
+import { attachPtrReal3dSkin, supportsReal3d } from './ptr-skin.js?v=27';
+import { createHdrBloomComposer, createAdaptiveQuality, createCombatAudioEngine } from './visual-fx.js?v=10';
 import { buildBossDemoData, computeBossDemoCamera, hasBossDemo } from './demo-registry.js?v=5';
 import { fitText, wrapText, fillFitText } from '../hud-text.js?v=1';
 import {
@@ -76,6 +76,8 @@ export function mountSandboxHost(container, {
       </select>
       <span class="ptr-sep" aria-hidden="true"></span>
       <button type="button" data-demo aria-pressed="true" title="切换先独立机制沙盘后实战印证、仅看沙盘或仅看实战">沙盘→实战</button>
+      <button type="button" data-immersive aria-pressed="false" title="切换魔兽沉浸实战界面（释放 90%+ 三维视野）">沉浸实战</button>
+      <button type="button" data-sfx aria-pressed="true" title="开关战斗打击与施法合成音效">音效</button>
       <button type="button" data-raid aria-pressed="true" title="显示或隐藏左侧团队框体（支持单击选中/双击跟随）">团队</button>
       <button type="button" data-card aria-pressed="true" title="显示或隐藏右侧机制说明卡">机制卡</button>
       <button type="button" data-style aria-pressed="true" title="切换实景 3D 与像素版">实景 3D</button>
@@ -92,6 +94,8 @@ export function mountSandboxHost(container, {
   const ctx = hud.getContext('2d');
   const viewSelect = layer.querySelector('select');
   const demoBtn = layer.querySelector('[data-demo]');
+  const immersiveBtn = layer.querySelector('[data-immersive]');
+  const sfxBtn = layer.querySelector('[data-sfx]');
   const raidBtn = layer.querySelector('[data-raid]');
   const cardBtn = layer.querySelector('[data-card]');
   const styleBtn = layer.querySelector('[data-style]');
@@ -116,10 +120,15 @@ export function mountSandboxHost(container, {
   const camera = new T.PerspectiveCamera(46, WIDTH / HEIGHT, 0.8, 720);
   const bloomComposer = createHdrBloomComposer(renderer);
   const adaptiveQuality = createAdaptiveQuality({ initialTier: mobile ? 0 : 2 });
+  const combatAudio = createCombatAudioEngine({ enabled: true });
 
   let mode = initialMode ? 1 : 0;
   let chapter = clamp(initialChapter || 0, 0, Math.max(0, (boss.rows?.length || 1) - 1));
   let demoMode = 'auto'; // 'auto' | 'demo' | 'live'
+  let immersiveHud = false;
+  let prevCamBeforeImmersive = 'auto';
+  let shakeTimer = 0;
+  let shakeAmp = 0;
   let showRaidFrame = true;
   let showCard = true;
   let style = initialStyle === 'pixel' ? 'pixel' : 'real3d';
@@ -229,7 +238,7 @@ export function mountSandboxHost(container, {
   }
 
   function drawMechanicCard(row, frac) {
-    if (!showCard || !row) return;
+    if (!showCard || immersiveHud || !row) return;
     const card = buildMechanicCard(row, frac);
     if (!card?.steps?.length) return;
     const cw = 324;
@@ -298,7 +307,7 @@ export function mountSandboxHost(container, {
 
   function drawRaidFrame(raidState) {
     raidHitBoxes = [];
-    if (!showRaidFrame || !raidState?.total) return;
+    if (!showRaidFrame || immersiveHud || !raidState?.total) return;
     const rx = 18, ry = 116;
     const cols = raidState.total <= 10 ? 2 : 3;
     const cellW = cols === 2 ? 124 : 84;
@@ -364,6 +373,61 @@ export function mountSandboxHost(container, {
     ctx.restore();
   }
 
+  function drawTacticalMinimap(poses) {
+    const r = 56;
+    const cx = WIDTH - r - 20;
+    const cy = (!showCard || immersiveHud) ? (72 + r) : (HEIGHT - r - 72);
+    const mapR = Math.max(32, (demoData.map?.radius || 52) * 1.12);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(7, 13, 24, 0.84)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(229, 188, 102, 0.68)';
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.62, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(130, 175, 225, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // 相机视锥扇区
+    const lookAng = manualYaw + Math.PI;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, r * 0.92, lookAng - Math.PI * 0.5 - 0.36, lookAng - Math.PI * 0.5 + 0.36);
+    ctx.closePath();
+    ctx.fillStyle = 'rgba(98, 217, 255, 0.11)';
+    ctx.fill();
+
+    for (let i = 1; i < poses.length; i++) {
+      const p = poses[i];
+      if (!p || p.stale || p.hp <= 0) continue;
+      const mx = cx + clamp(p.x / mapR, -0.92, 0.92) * (r - 6);
+      const my = cy + clamp(p.z / mapR, -0.92, 0.92) * (r - 6);
+      ctx.fillStyle = ROLE_FILL[demoData.roles[i]] || '#62d9ff';
+      ctx.beginPath();
+      ctx.arc(mx, my, 3.0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    const bp = poses[0];
+    if (bp && !bp.stale && bp.hp > 0) {
+      const bx = cx + clamp(bp.x / mapR, -0.92, 0.92) * (r - 7);
+      const by = cy + clamp(bp.z / mapR, -0.92, 0.92) * (r - 7);
+      ctx.fillStyle = '#ff4b4b';
+      ctx.strokeStyle = '#ffd98e';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, 5.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+    label('N', cx, cy - r + 9, 10, '#f3d286', 'center');
+    ctx.restore();
+  }
+
   function drawSandboxHud(poses, activeIdx, activeRow, slot, frac, demoFrac, tMs, mediaTime, bossAction, raidState) {
     ctx.clearRect(0, 0, WIDTH, HEIGHT);
 
@@ -422,9 +486,10 @@ export function mountSandboxHost(container, {
       }
     }
 
-    // 3. 左团队框 + 右三段因果机制卡
+    // 3. 左团队框 + 右三段因果机制卡 + 魔兽圆形战术小地图
     drawRaidFrame(raidState);
     drawMechanicCard(activeRow, frac);
+    drawTacticalMinimap(poses);
 
     // 4. 关键节点提示条（自动换行自适应高度，严禁压扁字形）
     const note = activeNoteAt(demoData, tMs);
@@ -751,7 +816,7 @@ export function mountSandboxHost(container, {
     }
 
     if (stageEntry.skin?.enabled) {
-      stageEntry.skin.sync(dt, tMs, camera, {
+      const syncInfo = stageEntry.skin.sync(dt, tMs, camera, {
         highQuality: true,
         shadows: adaptiveQuality.shadows,
         cutDepth: camMode !== 'auto' ? cd : 0,
@@ -760,6 +825,20 @@ export function mountSandboxHost(container, {
         poses,
         paused: Boolean(media?.paused || media?.ended),
       });
+      if (syncInfo?.impactTriggered && !media?.paused) {
+        shakeTimer = 0.28;
+        shakeAmp = 0.55;
+        combatAudio.playBossImpact();
+      } else if (syncInfo?.castStarted && !media?.paused) {
+        combatAudio.playBossCast();
+      }
+    }
+    if (shakeTimer > 0) {
+      shakeTimer = Math.max(0, shakeTimer - dt);
+      const decay = shakeTimer / 0.28;
+      const m = shakeAmp * decay * decay;
+      camera.position.x += Math.sin(now * 0.085) * m;
+      camera.position.y += Math.cos(now * 0.115) * m * 0.7;
     }
     const useBloom = Boolean(stageEntry.skin?.enabled && adaptiveQuality.bloom);
     const rStart = performance.now();
@@ -884,10 +963,39 @@ export function mountSandboxHost(container, {
     wake(300);
   });
   listen(demoBtn, 'click', () => {
+    combatAudio.unlock();
     demoMode = demoMode === 'auto' ? 'demo' : demoMode === 'demo' ? 'live' : 'auto';
     autoCamReady = false;
     syncDemoBtn();
     wake(350);
+  });
+  listen(immersiveBtn, 'click', () => {
+    combatAudio.unlock();
+    immersiveHud = !immersiveHud;
+    immersiveBtn.setAttribute('aria-pressed', String(immersiveHud));
+    if (immersiveHud) {
+      prevCamBeforeImmersive = camMode;
+      camMode = 'wow';
+      customCam = false;
+      panned = false;
+      viewSelect.value = 'wow';
+      flashToast('沉浸实战：已切换魔兽过肩视野');
+    } else {
+      camMode = prevCamBeforeImmersive || 'auto';
+      customCam = false;
+      panned = false;
+      viewSelect.value = String(camMode);
+      flashToast('已恢复标准教学界面');
+    }
+    wake(400);
+  });
+  listen(sfxBtn, 'click', () => {
+    const nextOn = !combatAudio.enabled;
+    combatAudio.setEnabled(nextOn);
+    if (nextOn) combatAudio.unlock();
+    sfxBtn.setAttribute('aria-pressed', String(nextOn));
+    sfxBtn.textContent = nextOn ? '音效' : '静音';
+    flashToast(nextOn ? '战斗音效已开启' : '战斗音效已静音');
   });
   listen(raidBtn, 'click', () => {
     showRaidFrame = !showRaidFrame;
@@ -979,6 +1087,7 @@ export function mountSandboxHost(container, {
         }
       });
       bloomComposer.dispose();
+      combatAudio.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       layer.remove();

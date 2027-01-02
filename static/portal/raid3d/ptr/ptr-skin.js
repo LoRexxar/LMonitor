@@ -13,6 +13,9 @@ import {
   attachHeroWeapons,
   createBurstAndScorchVfx,
   createBossSignatureVfx,
+  createBossCastAura,
+  createAmbientMotes,
+  createAbyssalFloorMaterial,
   createStoneMicroGrainTexture,
   createSpellNoiseTexture,
   applyRealisticArenaFloorShader,
@@ -30,7 +33,7 @@ import {
   createRunicAuraRingMaterial,
   createVoidPortalShaderMaterial,
   createEyeOfMidnightMaterial,
-} from './visual-fx.js?v=9';
+} from './visual-fx.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -3022,91 +3025,6 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
   };
 }
 
-// 首领施法时的地面符文法阵（复用统一 Premultiplied Alpha Type 8 法阵）+ 身体能量核心光晕。
-function createBossCastAura(colorHex, glowTex, timeUniform) {
-  const root = new THREE.Group();
-  const ringMat = createWowZoneDecalMaterial(timeUniform, colorHex || 0xffaa44, 8.0);
-  ringMat.uniforms.alpha.value = 0;
-  const disk = new THREE.Mesh(new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2), ringMat);
-  disk.position.y = 0.22;
-  disk.renderOrder = 6;
-  const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-    color: colorHex || 0xffaa44,
-    map: glowTex,
-    blending: THREE.AdditiveBlending,
-    transparent: true,
-    opacity: 0,
-    depthWrite: false,
-  }));
-  halo.renderOrder = 7;
-  root.add(disk, halo);
-  root.visible = false;
-  let smoothPower = 0;
-  return {
-    root,
-    update(dt, active, x, y, z, radius, height) {
-      smoothPower += ((active ? 1 : 0) - smoothPower) * (1 - Math.exp(-dt * 9));
-      if (smoothPower < 0.015) {
-        root.visible = false;
-        return;
-      }
-      root.visible = true;
-      root.position.set(x, y, z);
-      const r = Math.max(3.6, radius * 1.55);
-      disk.scale.setScalar(r);
-      ringMat.uniforms.alpha.value = smoothPower * 0.88;
-      halo.position.set(0, height * 0.55, 0);
-      halo.scale.setScalar(height * (1.25 + 0.12 * Math.sin(timeUniform.value * 7.5)));
-      halo.material.opacity = smoothPower * 0.42;
-    },
-  };
-}
-
-// 团本氛围浮尘 / 火星 / 虚空粒子（单次 DrawCall，不干扰机制识别）。
-function createAmbientMotes(colorHex, radius, glowTex) {
-  const count = 80;
-  const pos = new Float32Array(count * 3);
-  const speeds = new Float32Array(count);
-  let seed = 12207;
-  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-  const spread = Math.max(48, radius * 1.35);
-  for (let i = 0; i < count; i++) {
-    const a = rnd() * Math.PI * 2;
-    const d = (0.25 + 0.85 * Math.sqrt(rnd())) * spread;
-    pos[i * 3] = Math.cos(a) * d;
-    pos[i * 3 + 1] = 0.8 + rnd() * 19;
-    pos[i * 3 + 2] = Math.sin(a) * d;
-    speeds[i] = 0.55 + rnd() * 1.15;
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  const mat = new THREE.PointsMaterial({
-    color: colorHex || 0x88ccff,
-    map: glowTex,
-    size: 1.8,
-    transparent: true,
-    opacity: 0.46,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    sizeAttenuation: true,
-  });
-  const pts = new THREE.Points(geo, mat);
-  pts.frustumCulled = false;
-  pts.renderOrder = 2;
-  return {
-    mesh: pts,
-    update(dt) {
-      const arr = geo.attributes.position.array;
-      for (let i = 0; i < count; i++) {
-        let y = arr[i * 3 + 1] + speeds[i] * dt;
-        if (y > 21) y = 0.6;
-        arr[i * 3 + 1] = y;
-      }
-      geo.attributes.position.needsUpdate = true;
-    },
-  };
-}
-
 // 魔兽经典目标选择圈（Premultiplied Alpha：暗墨双槽锐利红环 + 旋转内刻度 + 清晰露石板 + 正前指向三角，告别平涂红盘）。
 function createTargetRing(timeUniform) {
   const root = new THREE.Group();
@@ -3194,12 +3112,14 @@ export async function attachPtrReal3dSkin({
     return gltf;
   }
 
-  // 第一阶段仅阻塞场地与主首领（2910 附带 1 个残影基准英雄），首帧秒出实景 3D；
-  // 团员传奇英雄与小怪模型在第二阶段后台并发拉取并无缝替换，避免首屏长时间卡死。
+  // 第一阶段预载场地、主首领与该场主力小怪（2910 附带 1 个残影基准英雄），让全部 19 王首帧即呈真实带影小怪；
+  // 团员传奇英雄与次要小怪模型在第二阶段后台并发拉取并无缝替换，避免首屏长时间卡死。
   const heroKeys = raiderEntries.map((entry, idx) => heroKeyForRole(entry.role, idx));
+  const defaultAddFile = cfg.models?.[cfg.defaultAdd]?.file;
   const stage1Files = [...new Set([
     cfg.arena,
     ...(cfg.primaryFiles || []),
+    defaultAddFile,
     ...(D.key === 2910 && HERO_DEFS[heroKeys[0] || 'alleria'] ? [HERO_DEFS[heroKeys[0] || 'alleria'].file] : []),
   ].filter(Boolean))];
 
@@ -3308,32 +3228,14 @@ export async function attachPtrReal3dSkin({
   const boundaryOutline = createBoundaryOutline(D.map);
   skinRoot.add(boundaryOutline);
 
-  const abyssMat = D.key === 2909
-    ? new THREE.ShaderMaterial({
-      uniforms: { uTime: vfxTime, uSpellTex: { value: createSpellNoiseTexture() } },
-      transparent: true,
-      depthWrite: false,
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `
-        varying vec2 vUv;
-        uniform float uTime;
-        uniform sampler2D uSpellTex;
-        void main() {
-          float r = length(vUv);
-          if (r > 1.0) discard;
-          float fade = smoothstep(1.0, 0.36, r);
-          vec3 n = texture2D(uSpellTex, vUv * 1.4 + vec2(uTime * 0.015, -uTime * 0.01)).rgb;
-          vec3 col = mix(vec3(0.018, 0.010, 0.042), vec3(0.11, 0.04, 0.24), n.r * 0.65 + n.g * 0.35);
-          gl_FragColor = vec4(col, fade * 0.92);
-          #include <colorspace_fragment>
-        }`,
-    })
-    : (cfg.pool ? poolMaterial(cfg.pool) : new THREE.MeshBasicMaterial({ color: cfg.abyssColor || 0x0e1824 }));
+  const abyssMat = cfg.pool
+    ? poolMaterial(cfg.pool)
+    : createAbyssalFloorMaterial(cfg.abyssColor || 0x100824, cfg.rimColor || 0x8b6cff, vfxTime);
   const abyssFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(D.key === 2909 ? 165 : 280, 48).rotateX(-Math.PI / 2),
+    new THREE.CircleGeometry(cfg.pool ? 280 : 185, 48).rotateX(-Math.PI / 2),
     abyssMat
   );
-  abyssFloor.position.y = D.key === 2909 ? -18 : (cfg.pool ? -3.8 : -24);
+  abyssFloor.position.y = cfg.pool ? -3.8 : -18;
   skinRoot.add(abyssFloor);
 
   const lighting = sceneLighting(scene, skinRoot, renderer, D.key, cfg, vfxTime);

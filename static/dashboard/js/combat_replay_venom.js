@@ -1,6 +1,6 @@
 // 只按本场时钟取样，暂停、倒拖和换视角都不会改变机制状态。
 import * as T from '../../portal/raid3d/three.module.min.js';
-import {createInstancedEffectMaterial} from '../../portal/raid3d/ptr/visual-fx.js?v=9';
+import {createInstancedEffectMaterial} from '../../portal/raid3d/ptr/visual-fx.js?v=10';
 
 const colors = {lime:0x95ff43, red:0xff3656, violet:0xc084ff, gold:0xffd65a,
     blue:0x51e6ff, fire:0xff7227, white:0xf7fcff, grey:0xaebad0};

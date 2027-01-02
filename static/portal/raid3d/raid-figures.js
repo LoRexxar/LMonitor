@@ -1,6 +1,6 @@
 // 在场景加载时生成截面网格，同一关节的所有部件合成一次绘制。坐标以码为单位，正 Z 是正面。
 import * as T from './three.module.min.js';
-import {createWoWTargetRingMaterial} from './ptr/visual-fx.js?v=9';
+import {createWoWTargetRingMaterial} from './ptr/visual-fx.js?v=10';
 const tau = Math.PI*2;
 const tint = c => new T.Color(c);
 

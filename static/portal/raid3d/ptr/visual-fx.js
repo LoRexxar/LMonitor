@@ -284,7 +284,7 @@ export function createCosmicSkyDome(bossKey, cfg, timeUniform) {
       uAccent: { value: accent },
       uAccent2: { value: accent2 },
       uMode: { value: mode },
-      uPlanet: { value: bossKey === 2909 ? 1.0 : 0.0 },
+      uPlanet: { value: (bossKey === 2909 || bossKey === 2903 || bossKey === 2906 || bossKey === 2908) ? 1.0 : 0.0 },
     },
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
@@ -513,30 +513,28 @@ export function createArenaVista(bossKey, cfg, arenaRadius = 52, timeUniform) {
   const rBase = Math.max(46, arenaRadius);
   const accent = new THREE.Color(cfg.rimColor || 0xa678ff);
   const isForge = bossKey === 2904 || bossKey === 2910;
-  const isCosmic = bossKey === 2909 || bossKey === 2903 || bossKey === 2906 || bossKey === 2908;
+  const isCavern = bossKey < 200 || bossKey === 3379;
+  const isCosmic = bossKey === 2909 || bossKey === 2903 || bossKey === 2906 || bossKey === 2908 || bossKey === 3513;
 
   const metalMat = new THREE.MeshStandardMaterial({
-    color: isForge ? 0x5c3c2e : isCosmic ? 0x9c7b48 : 0x7e8a9c,
+    color: isForge ? 0x5c3c2e : isCosmic ? 0x9c7b48 : isCavern ? 0x627468 : 0x7e8a9c,
     roughness: 0.36,
     metalness: 0.72,
     envMapIntensity: 1.25,
   });
   const darkStoneMat = new THREE.MeshStandardMaterial({
-    color: isForge ? 0x261714 : isCosmic ? 0x231a34 : 0x1a2738,
+    color: isForge ? 0x261714 : isCosmic ? 0x231a34 : isCavern ? 0x16221e : 0x1a2738,
     roughness: 0.68,
     metalness: 0.28,
     envMapIntensity: 0.85,
   });
-  const runeGlowMat = new THREE.MeshBasicMaterial({
-    color: accent.clone().lerp(new THREE.Color(0xffe09c), isCosmic ? 0.35 : 0.25).multiplyScalar(1.45),
-    transparent: true,
-    opacity: 0.88,
-    toneMapped: false,
-  });
+  const crystalCol = accent.clone().lerp(new THREE.Color(0xffe09c), isCosmic ? 0.32 : 0.22).getHex();
+  const runeCrystalMat = createCrystalVeinMaterial(crystalCol, timeUniform, { emissiveBoost: 1.05 });
+  const runeRingMat = createRunicAuraRingMaterial(crystalCol, timeUniform, 0.84);
 
-  const disposables = [metalMat, darkStoneMat, runeGlowMat];
+  const disposables = [metalMat, darkStoneMat, runeCrystalMat, runeRingMat];
 
-  // 1) 远景低矮泰坦浮空拱环与阶梯方尖柱（沉在深渊外缘地平线附近，绝不突兀遮挡上半屏星空与 HUD）
+  // 1) 远景低矮泰坦/神庙浮空拱环与阶梯方尖柱（沉在深渊外缘地平线附近，绝不突兀遮挡上半屏星空与 HUD）
   const buildObelisk = (ang, dist, baseY, scale) => {
     const g = new THREE.Group();
     const baseGeo = new THREE.CylinderGeometry(4.2 * scale, 6.2 * scale, 10 * scale, 8);
@@ -548,9 +546,9 @@ export function createArenaVista(bossKey, cfg, arenaRadius = 52, timeUniform) {
     const b = new THREE.Mesh(baseGeo, darkStoneMat);
     const m = new THREE.Mesh(midGeo, metalMat);
     m.position.y = 11 * scale;
-    const c = new THREE.Mesh(capGeo, runeGlowMat);
+    const c = new THREE.Mesh(capGeo, runeCrystalMat);
     c.position.y = 21.5 * scale;
-    const halo = new THREE.Mesh(ringGeo, runeGlowMat);
+    const halo = new THREE.Mesh(ringGeo, runeRingMat);
     halo.position.y = 17.5 * scale;
     halo.rotation.x = Math.PI * 0.5;
     g.add(b, m, c, halo);
@@ -565,8 +563,8 @@ export function createArenaVista(bossKey, cfg, arenaRadius = 52, timeUniform) {
   const count = 6;
   for (let i = 0; i < count; i++) {
     const ang = (i / count) * Math.PI * 2 + 0.52;
-    // 2909 保留后方深空与艾泽拉斯行星弧线视野开阔
-    if (bossKey === 2909 && Math.cos(ang) < -0.55) continue;
+    // 宇宙系场地保留后方深空与艾泽拉斯行星弧线视野开阔
+    if (isCosmic && Math.cos(ang) < -0.55) continue;
     const dist = rBase * (2.25 + (i % 2) * 0.45);
     const ob = buildObelisk(ang, dist, -26 + (i % 2) * 4, 0.85 + (i % 2) * 0.22);
     crystals.push({ mesh: ob.crystal, halo: ob.halo, baseY: ob.baseY, phase: i * 1.15 });
@@ -1466,12 +1464,12 @@ export function create2909XalatathSignatureVfx(timeUniform) {
 }
 
 /**
- * 12.2 全 9 王专属标志性 3D 场景/光环特效分发器：
- * 2909 沿用双虚空旋涡门+黑帝国巨剑；2902–2908、2910 各具主题化旋转星仪/晶簇/日轮/熔岩齿轮/双螺旋。
+ * 全站 19 王（12.2 2902–2910 + 12.1 41–78 + 3379/3513）专属标志性 3D 场景/光环特效分发器：
+ * 2909 沿用双虚空旋涡门+黑帝国巨剑；其余 18 王各具主题化旋转星仪/晶簇/日轮/熔岩齿轮/魂井门/毒翼星环，且均响应读条与重击脉冲。
  */
 export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
   if (bossKey === 2909) return create2909XalatathSignatureVfx(timeUniform);
-  if (bossKey < 2902 || bossKey > 2910) return null;
+  if (!bossKey) return null;
 
   const root = new THREE.Group();
   root.name = `ptr-boss-${bossKey}-signature`;
@@ -1595,7 +1593,101 @@ export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
       r1.rotation.set(0.22 + Math.sin(t * 0.4) * 0.1, 0.18, t * 0.42);
       r2.rotation.set(-0.28, -0.22, -t * (0.68 + e * 0.5));
     });
+  } else if (bossKey === 41 || bossKey === 3513) {
+    // 盘魂者内克扎莉 / 基希克斯：肩后双魂井/深渊虚空漩涡门 + 符文轨道环
+    const pGeo = new THREE.PlaneGeometry(4.8, 4.8);
+    const pMat = createVoidPortalShaderMaterial(accent.getHex(), timeUniform);
+    const rGeo = new THREE.TorusGeometry(5.2, 0.13, 8, 40);
+    disposables.push(pGeo, pMat, rGeo);
+    const l = new THREE.Mesh(pGeo, pMat), r = new THREE.Mesh(pGeo, pMat);
+    l.position.set(-4.6, 8.2, -2.4); r.position.set(4.6, 8.2, -2.4);
+    l.rotation.y = 0.24; r.rotation.y = -0.24;
+    const halo = new THREE.Mesh(rGeo, glowMat);
+    halo.position.set(0, 7.8, -2.2);
+    root.add(l, r, halo);
+    updaters.push((t, e) => {
+      const s = 0.80 + e * 0.42;
+      l.scale.setScalar(s); r.scale.setScalar(s);
+      halo.rotation.set(0.24, 0, t * (0.55 + e * 0.65));
+      glowMat.uniforms.uAlpha.value = 0.44 + e * 0.42;
+    });
+  } else if (bossKey === 78) {
+    // 乌拉泰克（12.1 尾王）：巨龙背脊后方皇冠级双毒液-流金龙翼星环 + 浮空毒晶
+    const g1 = new THREE.TorusGeometry(7.2, 0.22, 8, 48);
+    const g2 = new THREE.TorusGeometry(5.8, 0.14, 8, 40);
+    const cGeo = new THREE.OctahedronGeometry(1.05, 0);
+    disposables.push(g1, g2, cGeo);
+    const r1 = new THREE.Mesh(g1, glowMat), r2 = new THREE.Mesh(g2, glowMat2);
+    r1.position.set(0, 12.2, -3.2); r2.position.set(0, 12.2, -3.2);
+    const cL = new THREE.Mesh(cGeo, shardMat1), cR = new THREE.Mesh(cGeo, shardMat2);
+    cL.scale.set(0.75, 1.9, 0.75); cR.scale.set(0.75, 1.9, 0.75);
+    root.add(r1, r2, cL, cR);
+    updaters.push((t, e) => {
+      r1.rotation.set(0.26, 0.14, t * (0.45 + e * 0.55));
+      r2.rotation.set(-0.26, -0.14, -t * (0.65 + e * 0.65));
+      cL.position.set(-7.6, 11.4 + Math.sin(t * 2.1) * 0.6, -2.6);
+      cR.position.set(7.6, 11.4 + Math.cos(t * 2.1) * 0.6, -2.6);
+      cL.rotation.y = t * 1.4; cR.rotation.y = -t * 1.4;
+      glowMat.uniforms.uAlpha.value = 0.42 + e * 0.44;
+    });
+  } else if (bossKey === 64 || bossKey === 77) {
+    // 探险者 / 祖尔加：金色洛阿/泰坦双轴日轮图腾环 + 悬浮棱镜
+    const g1 = new THREE.TorusGeometry(4.8, 0.16, 8, 42);
+    const g2 = new THREE.TorusGeometry(3.8, 0.11, 8, 36);
+    const pGeo = new THREE.OctahedronGeometry(0.68, 0);
+    disposables.push(g1, g2, pGeo);
+    const h = bossKey === 64 ? 4.8 : 7.6;
+    const r1 = new THREE.Mesh(g1, goldMat), r2 = new THREE.Mesh(g2, glowMat2);
+    r1.position.set(0, h, -1.6); r2.position.set(0, h, -1.6);
+    const pL = new THREE.Mesh(pGeo, shardMat2), pR = new THREE.Mesh(pGeo, shardMat2);
+    root.add(r1, r2, pL, pR);
+    updaters.push((t, e) => {
+      r1.rotation.set(0.2, 0, t * (0.48 + e * 0.5));
+      r2.rotation.set(-0.24, 0, -t * (0.72 + e * 0.6));
+      pL.position.set(-4.2, h - 0.5 + Math.sin(t * 2.4) * 0.35, -1.4);
+      pR.position.set(4.2, h - 0.5 + Math.cos(t * 2.4) * 0.35, -1.4);
+      pL.rotation.y = t * 1.6; pR.rotation.y = -t * 1.6;
+    });
+  } else {
+    // 其余 12.1 烈毒之渊与独立首领（50 血息 / 59 瓦什尼克 / 69 斯索拉克 / 71 双王 / 3379 尼姆瑞莎）：
+    // 后置双交叉能量符文环 + 3 颗环绕主题晶簇
+    const rGeo = new THREE.TorusGeometry(4.6, 0.13, 8, 38);
+    const cGeo = new THREE.OctahedronGeometry(0.76, 0);
+    disposables.push(rGeo, cGeo);
+    const h = bossKey === 69 || bossKey === 71 || bossKey === 3379 ? 9.2 : 7.6;
+    const a1 = new THREE.Mesh(rGeo, glowMat), a2 = new THREE.Mesh(rGeo, glowMat2);
+    a1.position.set(0, h, -2.0); a2.position.set(0, h, -2.0);
+    const shards = [];
+    for (let i = 0; i < 3; i++) {
+      const m = new THREE.Mesh(cGeo, i === 0 ? shardMat2 : shardMat1);
+      m.scale.set(0.62, 1.55, 0.62);
+      root.add(m);
+      shards.push(m);
+    }
+    root.add(a1, a2);
+    updaters.push((t, e) => {
+      a1.rotation.set(0.32, 0.22, t * (0.62 + e * 0.65));
+      a2.rotation.set(-0.30, -0.22, -t * (0.78 + e * 0.72));
+      glowMat.uniforms.uAlpha.value = 0.38 + e * 0.42;
+      glowMat2.uniforms.uAlpha.value = 0.32 + e * 0.38;
+      for (let i = 0; i < shards.length; i++) {
+        const a = t * (0.85 + e * 0.55) + i * ((Math.PI * 2) / 3);
+        shards[i].position.set(Math.cos(a) * 4.4, h - 0.8 + Math.sin(t * 2.2 + i) * 0.5, Math.sin(a) * 4.4 - 0.8);
+        shards[i].rotation.y = -a * 1.4;
+      }
+    });
   }
+
+  // 所有非 2909 首领在重击/技能爆发瞬间同步迸发扩张能量脉冲环（与萨拉塔斯巨剑劈落同级视觉反馈）
+  const burstRingGeo = new THREE.PlaneGeometry(2.0, 2.0).rotateX(-Math.PI / 2);
+  const burstRingMat = createSoftUnitRingMaterial(accent.getHex(), timeUniform, { opacity: 0.0, innerR: 0.74, outerR: 0.96 });
+  const burstRing = new THREE.Mesh(burstRingGeo, burstRingMat);
+  burstRing.position.y = 0.26;
+  burstRing.renderOrder = 7;
+  burstRing.visible = false;
+  root.add(burstRing);
+  disposables.push(burstRingGeo, burstRingMat);
+  let burstAge = 9;
 
   return {
     root,
@@ -1610,6 +1702,16 @@ export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
       const targetE = isImpact ? 1.0 : isCasting ? 0.82 : 0.28;
       energy += (targetE - energy) * Math.min(1, dt * 6);
       for (const fn of updaters) fn(elapsedSec, energy);
+      if (isImpact && burstAge > 0.75) burstAge = 0;
+      if (burstAge < 0.65) {
+        burstAge += dt;
+        const p = clamp(burstAge / 0.65, 0, 1);
+        burstRing.visible = true;
+        burstRing.scale.setScalar(3.2 + p * 12.5);
+        burstRingMat.opacity = (1 - p) * 0.85;
+      } else {
+        burstRing.visible = false;
+      }
     },
     dispose() {
       for (const d of disposables) d.dispose();
@@ -3364,4 +3466,138 @@ export function createInstancedEffectMaterial(kind, timeUniform = null, alpha = 
         #include <colorspace_fragment>
       }`,
   });
+}
+
+/**
+ * 全站共享深渊流动星云/瘴气底面着色器（替代非毒池场地的纯色 MeshBasicMaterial，覆盖全部 12.2 与 12.1 浮空/深渊平台）。
+ */
+export function createAbyssalFloorMaterial(abyssHex = 0x100824, accentHex = 0x8b6cff, timeUniform = null) {
+  const baseCol = new THREE.Color(abyssHex || 0x100824).multiplyScalar(0.55);
+  const accCol = new THREE.Color(accentHex || 0x8b6cff).multiplyScalar(0.28);
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: timeUniform || { value: 0 },
+      uBase: { value: baseCol },
+      uAccent: { value: accCol },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform float uTime;
+      uniform vec3 uBase, uAccent;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        float fade = smoothstep(1.0, 0.34, r);
+        vec3 n1 = texture2D(uSpellTex, vUv * 1.45 + vec2(uTime * 0.015, -uTime * 0.010)).rgb;
+        vec3 n2 = texture2D(uSpellTex, vUv * 2.60 - vec2(uTime * 0.012, uTime * 0.018)).rgb;
+        vec3 col = mix(uBase, uAccent, clamp(n1.r * 0.62 + n2.g * 0.38, 0.0, 1.0));
+        gl_FragColor = vec4(col, fade * 0.92);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/**
+ * 全站共享首领施法地面符文法阵（Premultiplied Alpha Type 8）+ 身体能量核心光晕（12.2 与 12.1 通用）。
+ */
+export function createBossCastAura(colorHex, glowTex, timeUniform) {
+  const root = new THREE.Group();
+  const ringMat = createWowZoneDecalMaterial(timeUniform, colorHex || 0xffaa44, 8.0);
+  ringMat.uniforms.alpha.value = 0;
+  const diskGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
+  const disk = new THREE.Mesh(diskGeo, ringMat);
+  disk.position.y = 0.22;
+  disk.renderOrder = 6;
+  const haloMat = new THREE.SpriteMaterial({
+    color: colorHex || 0xffaa44,
+    map: glowTex,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  const halo = new THREE.Sprite(haloMat);
+  halo.renderOrder = 7;
+  root.add(disk, halo);
+  root.visible = false;
+  let smoothPower = 0;
+  return {
+    root,
+    update(dt, active, x, y, z, radius, height) {
+      smoothPower += ((active ? 1 : 0) - smoothPower) * (1 - Math.exp(-dt * 9));
+      if (smoothPower < 0.015) {
+        root.visible = false;
+        return;
+      }
+      root.visible = true;
+      root.position.set(x, y, z);
+      const r = Math.max(3.6, radius * 1.55);
+      disk.scale.setScalar(r);
+      ringMat.uniforms.alpha.value = smoothPower * 0.88;
+      halo.position.set(0, height * 0.55, 0);
+      halo.scale.setScalar(height * (1.25 + 0.12 * Math.sin(timeUniform.value * 7.5)));
+      halo.material.opacity = smoothPower * 0.42;
+    },
+    dispose() {
+      diskGeo.dispose();
+      ringMat.dispose();
+      haloMat.dispose();
+    },
+  };
+}
+
+/**
+ * 全站共享团本氛围浮尘 / 火星 / 毒雾 / 虚空粒子（单次 DrawCall，12.2 与 12.1 通用）。
+ */
+export function createAmbientMotes(colorHex, radius, glowTex) {
+  const count = 80;
+  const pos = new Float32Array(count * 3);
+  const speeds = new Float32Array(count);
+  let seed = 12207;
+  const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
+  const spread = Math.max(48, (radius || 52) * 1.35);
+  for (let i = 0; i < count; i++) {
+    const a = rnd() * Math.PI * 2;
+    const d = (0.25 + 0.85 * Math.sqrt(rnd())) * spread;
+    pos[i * 3] = Math.cos(a) * d;
+    pos[i * 3 + 1] = 0.8 + rnd() * 19;
+    pos[i * 3 + 2] = Math.sin(a) * d;
+    speeds[i] = 0.55 + rnd() * 1.15;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: colorHex || 0x88ccff,
+    map: glowTex,
+    size: 1.8,
+    transparent: true,
+    opacity: 0.46,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    sizeAttenuation: true,
+  });
+  const pts = new THREE.Points(geo, mat);
+  pts.frustumCulled = false;
+  pts.renderOrder = 2;
+  return {
+    mesh: pts,
+    update(dt) {
+      const arr = geo.attributes.position.array;
+      for (let i = 0; i < count; i++) {
+        let y = arr[i * 3 + 1] + speeds[i] * dt;
+        if (y > 21) y = 0.6;
+        arr[i * 3 + 1] = y;
+      }
+      geo.attributes.position.needsUpdate = true;
+    },
+    dispose() {
+      geo.dispose();
+      mat.dispose();
+    },
+  };
 }

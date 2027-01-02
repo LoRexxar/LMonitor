@@ -6,8 +6,15 @@ import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } fro
 import {
   createStudioEnvironment,
   createCosmicSkyDome,
+  createArenaVista,
   applyBossRimShader,
   applyUnitPbrShader,
+  createCombatActionVfx,
+  createBurstAndScorchVfx,
+  createBossSignatureVfx,
+  createBossCastAura,
+  createAmbientMotes,
+  createAbyssalFloorMaterial,
   createHdrBloomComposer,
   createAdaptiveQuality,
   attachHeroWeapons,
@@ -18,7 +25,7 @@ import {
   createWoWTargetRingMaterial,
   createVenomHeartMaterial,
   createRunicAuraRingMaterial,
-} from './ptr/visual-fx.js?v=9';
+} from './ptr/visual-fx.js?v=10';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -59,9 +66,12 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform, useSkyD
 
   const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xbce0ff), 0.48), 1.92);
   rim.position.set(50, 22, -48);
-  root.add(ambient, key, key.target, rim);
+  const spellLight = new THREE.PointLight(accent, 0, 72, 1.5);
+  spellLight.position.set(0, 8, 0);
+  root.add(ambient, key, key.target, rim, spellLight);
 
   let shadowsActive = useSkyDome;
+  let spellEnergy = 0;
 
   return {
     enable(on) {
@@ -86,6 +96,12 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform, useSkyD
       renderer.shadowMap.enabled = next;
       key.castShadow = next;
       renderer.shadowMap.needsUpdate = true;
+    },
+    pulseSpell(casting, impact, bossPos, dt) {
+      const target = impact ? 1.0 : casting ? 0.62 : 0.0;
+      spellEnergy += (target - spellEnergy) * Math.min(1, dt * (impact ? 14 : 6));
+      spellLight.intensity = spellEnergy * 42;
+      if (bossPos) spellLight.position.set(bossPos.x, (bossPos.y || 0) + 7.5, bossPos.z);
     },
     adjust(camera) {
       // 跟随镜头时压低远处墙体反差，全景抬高时把雾推到队伍背后。
@@ -714,19 +730,35 @@ export async function attachReal3dSkin(engine, scanned, {
   skinRoot.add(bossTargetMesh, playerTargetMesh);
 
   const abyssFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(260, 48).rotateX(-Math.PI / 2),
-    cfg.pool ? poolMaterial(cfg.pool) : new THREE.MeshBasicMaterial({ color: cfg.abyssColor })
+    new THREE.CircleGeometry(cfg.pool ? 260 : 195, 48).rotateX(-Math.PI / 2),
+    cfg.pool ? poolMaterial(cfg.pool) : createAbyssalFloorMaterial(cfg.abyssColor || 0x0e1824, cfg.rimColor || 0x62d9ff, vfxTime)
   );
-  abyssFloor.position.y = cfg.pool ? -3.8 : -24;
+  abyssFloor.position.y = cfg.pool ? -3.8 : -18;
   skinRoot.add(abyssFloor);
 
-  const bossRimPow = { value: 0.46 };
+  const bossRimPow = { value: 0.50 };
   const lighting = sceneLighting(scene, skinRoot, renderer, B.key, cfg, vfxTime, !logRoster);
   const bloomComposer = !logRoster ? createHdrBloomComposer(renderer) : null;
   const mobileDevice = typeof matchMedia === 'function' && (matchMedia('(pointer: coarse)').matches || (typeof innerWidth === 'number' && innerWidth < 768));
   const adaptiveQuality = !logRoster
     ? createAdaptiveQuality({ initialTier: mobileDevice ? 0 : 2, locked: Boolean(engine.G?.exportDt) })
     : null;
+  // 为 12.1 全部首领齐平萨拉塔斯级 6 大 3D 特效系统（远景架构/专属签名光环/施法法阵/打击弧光飞弹/爆发粒子焦痕/氛围粒子）
+  const arenaVista = !logRoster ? createArenaVista(B.key, cfg, B.map?.radius || 52, vfxTime) : null;
+  const combatVfx = !logRoster ? createCombatActionVfx(glowTex) : null;
+  const burstScorch = !logRoster ? createBurstAndScorchVfx(glowTex) : null;
+  const bossSigVfx = !logRoster ? createBossSignatureVfx(B.key, cfg, vfxTime, glowTex) : null;
+  const bossCastAura = !logRoster ? createBossCastAura(cfg.rimColor, glowTex, vfxTime) : null;
+  const ambientMotes = !logRoster ? createAmbientMotes(cfg.rimColor, B.map?.radius || 52, glowTex) : null;
+  if (arenaVista) skinRoot.add(arenaVista.root);
+  if (combatVfx) skinRoot.add(combatVfx.root);
+  if (burstScorch) skinRoot.add(burstScorch.root);
+  if (bossSigVfx) skinRoot.add(bossSigVfx.root);
+  if (bossCastAura) skinRoot.add(bossCastAura.root);
+  if (ambientMotes) skinRoot.add(ambientMotes.mesh);
+  let prevBossCasting = false;
+  let lastBossBurstAt = -9;
+  const raiderFxNext = new Map();
   const shots = makeShotSkin(scanned.shots);
   const contacts = contactShadows(scanned.npcEntries.length + scanned.raiderEntries.length);
   skinRoot.add(contacts.mesh);
@@ -1128,9 +1160,19 @@ export async function attachReal3dSkin(engine, scanned, {
     elapsedSec += realDt;
     const seeking = events.loggedOnly && simDeltaMs > 240;
     const yawLerp = seeking ? 1 : 1 - Math.exp(-realDt * 14);
+    if (simDeltaMs > 240) {
+      combatVfx?.clear();
+      burstScorch?.clear();
+    }
+    arenaVista?.update(elapsedSec);
+    combatVfx?.update(realDt);
+    burstScorch?.update(realDt);
+    ambientMotes?.update(realDt);
 
     // --- Sync Bosses & Adds ---
     if (heartObj) heartObj.root.visible = false;
+    let primaryBossPos = null;
+    let primaryBossRadius = 4.2;
     const activeNpcs = new Set();
     for (let i = 0; i < scanned.npcEntries.length; i++) {
       const vg = scanned.npcEntries[i].group;
@@ -1215,6 +1257,31 @@ export async function attachReal3dSkin(engine, scanned, {
       }
       actor.setBlocked(!!vg.userData.blocked);
       actor.mixer.update(animDt);
+      if (i === 0 && !logRoster) {
+        if (!isDead) {
+          primaryBossPos = vg.position;
+          primaryBossRadius = clamp(actor.shadowRadius * 0.80, 2.6, 5.8);
+        }
+        const justFinishedCast = prevBossCasting && !isCasting && !isDead && simDeltaMs < 240;
+        const isImpact = justFinishedCast || (!isDead && hit >= 0.35 && hit <= 0.55);
+        prevBossCasting = !isDead && isCasting;
+        bossCastAura?.update(realDt, !isDead && isCasting, vg.position.x, vg.position.y, vg.position.z, primaryBossRadius, cfg.models[mkey]?.h || 11);
+        lighting.pulseSpell(!isDead && isCasting, isImpact, vg.position, realDt);
+        const rimTarget = isDead ? 0.0 : isImpact ? 1.45 : isCasting ? 1.12 : 0.50;
+        bossRimPow.value += (rimTarget - bossRimPow.value) * Math.min(1, realDt * 8);
+        bossSigVfx?.update(realDt, elapsedSec, vg.position, actor.smoothYaw || 0, isCasting, isImpact, isDead);
+        if (isImpact && elapsedSec - lastBossBurstAt > 0.85) {
+          lastBossBurstAt = elapsedSec;
+          const byaw = actor.smoothYaw || 0;
+          const fxX = vg.position.x + Math.sin(byaw) * (primaryBossRadius * 0.85);
+          const fxZ = vg.position.z + Math.cos(byaw) * (primaryBossRadius * 0.85);
+          combatVfx?.spawnSlash(vg.position.x, vg.position.y + 2.8, vg.position.z, byaw, primaryBossRadius * 1.45, cfg.rimColor || 0x62d9ff, 0.38, 0.16);
+          if (justFinishedCast) {
+            burstScorch?.emitBurst(fxX, 0.5, fxZ, cfg.rimColor || 0x62d9ff, 26, 11.5);
+            burstScorch?.placeScorch(fxX, fxZ, clamp(primaryBossRadius * 1.35, 3.6, 8.5), cfg.rimColor || 0x62d9ff, 5.2);
+          }
+        }
+      }
     }
 
     // --- Sync Iconic WoW Heroes (with seamless progressive swap!) ---
@@ -1280,6 +1347,21 @@ export async function attachReal3dSkin(engine, scanned, {
               const hit = swingPhase(r.playerId, simTime, 270, 620);
               if (hit < 0 || !r.actor.playAt('Attack', hit, elapsedSec)) r.actor.setAnim('Stand', elapsedSec);
             } else r.actor.setAnim(r.role <= 1 ? 'Attack' : 'CastReady', elapsedSec, false, 1.0);
+          }
+          if (combatVfx && primaryBossPos && simAdvancing) {
+            const nextFx = raiderFxNext.get(r.playerId) ?? (0.3 + (r.idx * 0.43) % 1.4);
+            if (elapsedSec >= nextFx) {
+              const dist = Math.hypot(primaryBossPos.x - vg.position.x, primaryBossPos.z - vg.position.z);
+              if (r.role <= 1 && dist <= primaryBossRadius + 5.8) {
+                raiderFxNext.set(r.playerId, elapsedSec + 1.15 + (r.idx % 3) * 0.28);
+                combatVfx.spawnSlash(vg.position.x, vg.position.y + 1.35, vg.position.z, r.actor.root.rotation.y, 1.75, roleColors[r.role] || 0xff9f43, 0.26, 0.22);
+              } else if (r.role >= 2 && dist > 6 && dist < 56) {
+                raiderFxNext.set(r.playerId, elapsedSec + 1.35 + (r.idx % 4) * 0.32);
+                combatVfx.spawnBolt(vg.position.x, vg.position.y + 1.65, vg.position.z, primaryBossPos.x, primaryBossPos.y + 3.4, primaryBossPos.z, roleColors[r.role] || 0xc77dff, 0.44);
+              } else {
+                raiderFxNext.set(r.playerId, elapsedSec + 0.65);
+              }
+            }
           }
         }
       }
@@ -1361,6 +1443,12 @@ export async function attachReal3dSkin(engine, scanned, {
     renderer.render = origRendererRender;
     lighting.enable(false);
     lighting.dispose();
+    arenaVista?.dispose();
+    combatVfx?.dispose();
+    burstScorch?.dispose();
+    bossSigVfx?.dispose();
+    bossCastAura?.dispose();
+    ambientMotes?.dispose();
     bloomComposer?.dispose();
     shots?.dispose();
     for (const u of zoneUpgrades) u.setReal3d(false);

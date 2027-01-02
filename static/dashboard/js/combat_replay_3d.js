@@ -1,15 +1,15 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
 import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live31';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live38';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live39';
 import {
     createWowZoneDecalMaterial,
     createSoftUnitRingMaterial,
     createGroundVoidRayMaterial,
     createCrystalVeinMaterial,
     createWoWTargetRingMaterial,
-} from '../../portal/raid3d/ptr/visual-fx.js?v=9';
-import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics31';
+} from '../../portal/raid3d/ptr/visual-fx.js?v=10';
+import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics32';
 
 const $ = id => document.getElementById(id);
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -785,7 +785,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             }
         });
         const [room]=await Promise.all([
-            custom ? import('../../portal/raid3d/raid-grounds.js?v=tactics32') : null,
+            custom ? import('../../portal/raid3d/raid-grounds.js?v=tactics33') : null,
             custom && pixelRequested ? Promise.race([models,pixelRequested]) : models
         ]);
         signal.throwIfAborted();
