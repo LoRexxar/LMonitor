@@ -389,6 +389,10 @@
                 });
             });
             window.projectImageSlots?.(template.content);
+            // 投影可能剥离未托管的原图地址。仅移除没有可用来源的占位图。
+            template.content.querySelectorAll('img:not([src], [srcset], [data-src], [data-srcset])').forEach(img => {
+                if (!img.closest('picture')?.querySelector('source[srcset], source[data-srcset]')) img.remove();
+            });
             return template.innerHTML;
         }
 
