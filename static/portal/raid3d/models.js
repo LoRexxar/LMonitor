@@ -295,7 +295,7 @@ export const BOSS_CONFIGS = {
     floorInlay: { tile: 1, stone: 8, scale: 22.0, tint: 0x9b86c4, lo: 0.05, hi: 0.22 },
     rimColor: 0xd378ff,
     pool: [0x140826, 0x6f2ca8],
-    primaryFiles: ['boss_xalatath.glb'],
+    primaryFiles: ['boss_xalatath.glb', 'add_shadowfiend.glb'],
     bossModel: 'xalatath',
     models: {
       xalatath:    { file: 'boss_xalatath.glb',        h: 9.2, sink: 0.08 },

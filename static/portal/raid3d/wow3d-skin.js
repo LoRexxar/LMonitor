@@ -2,18 +2,22 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } from './models.js?v=live30';
+import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } from './models.js?v=live31';
 import {
   createStudioEnvironment,
   createCosmicSkyDome,
   applyBossRimShader,
+  applyUnitPbrShader,
   createHdrBloomComposer,
   createAdaptiveQuality,
   attachHeroWeapons,
   createStoneMicroGrainTexture,
   applyRealisticArenaFloorShader,
   upgradeSharedZoneDecalShader,
-} from './ptr/visual-fx.js?v=7';
+  createSoftUnitRingMaterial,
+  createVenomHeartMaterial,
+  createRunicAuraRingMaterial,
+} from './ptr/visual-fx.js?v=8';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -279,33 +283,22 @@ function createGlowTexture() {
   return new THREE.CanvasTexture(c);
 }
 
-function createVenomHeartMesh(glowTex) {
+function createVenomHeartMesh(glowTex, timeUniform) {
   const root = new THREE.Group();
   const core = new THREE.Group();
   root.add(core);
   const outer = new THREE.Mesh(
-    new THREE.OctahedronGeometry(2.6, 1),
-    new THREE.MeshStandardMaterial({
-      color: 0xd83254, emissive: 0x8a102c, emissiveIntensity: 1.0,
-      roughness: 0.28, metalness: 0.2, flatShading: true,
-    })
+    new THREE.IcosahedronGeometry(2.65, 3),
+    createVenomHeartMaterial(timeUniform)
   );
-  outer.scale.set(0.95, 1.35, 0.95);
+  outer.scale.set(0.95, 1.32, 0.95);
   outer.position.y = 3.6;
   core.add(outer);
-  const inner = new THREE.Mesh(
-    new THREE.OctahedronGeometry(2.2, 0),
-    new THREE.MeshBasicMaterial({ color: 0xff6e7a, wireframe: true, transparent: true, opacity: 0.65 })
-  );
-  inner.scale.set(1.06, 1.45, 1.06);
-  inner.position.y = 3.6;
-  core.add(inner);
   const rings = [];
-  const ringMat = new THREE.MeshStandardMaterial({
-    color: 0xf5c868, emissive: 0x6e4b12, emissiveIntensity: 0.6, metalness: 0.7, roughness: 0.3,
-  });
+  const ringMat = createRunicAuraRingMaterial(0xf5c868, timeUniform, 0.88);
+  const toxicRingMat = createRunicAuraRingMaterial(0xff4c66, timeUniform, 0.82);
   for (let i = 0; i < 3; i++) {
-    const r = new THREE.Mesh(new THREE.TorusGeometry(3.2 + i * 0.3, 0.14, 8, 40), ringMat);
+    const r = new THREE.Mesh(new THREE.TorusGeometry(3.2 + i * 0.34, 0.13, 10, 40), i === 1 ? toxicRingMat : ringMat);
     r.position.y = 3.6;
     r.rotation.set(0.55 + i * 0.72, i * 0.9, 0);
     root.add(r);
@@ -313,10 +306,10 @@ function createVenomHeartMesh(glowTex) {
   }
   const spr = new THREE.Sprite(new THREE.SpriteMaterial({
     color: 0xff4c66, map: glowTex, blending: THREE.AdditiveBlending,
-    transparent: true, opacity: 0.62, depthWrite: false,
+    transparent: true, opacity: 0.48, depthWrite: false,
   }));
   spr.position.set(0, 3.8, 0);
-  spr.scale.set(12, 12, 1);
+  spr.scale.set(11, 11, 1);
   root.add(spr);
   root.visible = false;
   return { root, core, rings };
@@ -735,7 +728,16 @@ export async function attachReal3dSkin(engine, scanned, {
           o.material.emissive = new THREE.Color(tintColor);
           o.material.emissiveIntensity = tintIntensity;
         }
-        if (isBoss) applyBossRimShader(o.material, cfg.rimColor, bossRimPow);
+        if (isBoss) {
+          applyBossRimShader(o.material, cfg.rimColor, bossRimPow);
+        } else {
+          const isAddUnit = targetHeight > 2.75 || tintColor != null;
+          applyUnitPbrShader(o.material, {
+            rimColor: tintColor ?? (isAddUnit ? cfg.rimColor : 0xb8dcff),
+            rimStrength: isAddUnit ? 0.46 : 0.32,
+            isAdd: isAddUnit,
+          });
+        }
         tuneMat(o.material);
       }
     });
@@ -847,7 +849,7 @@ export async function attachReal3dSkin(engine, scanned, {
     return actor;
   }
 
-  const heartObj = B.key === 78 ? createVenomHeartMesh(glowTex) : null;
+  const heartObj = B.key === 78 ? createVenomHeartMesh(glowTex, vfxTime) : null;
   if (heartObj) skinRoot.add(heartObj.root);
 
   // Pre-warm primary boss actors loaded in Stage 1
@@ -861,7 +863,7 @@ export async function attachReal3dSkin(engine, scanned, {
 
   // --- 3. Raiders: build immediately if already cached, else stream in Stage 2! ---
   const roleColors = [0x4cc9ff, 0xff9f43, 0xc77dff, 0x3ee68a];
-  const ringGeo = new THREE.RingGeometry(0.86, 1.08, 28).rotateX(-Math.PI / 2);
+  const ringGeo = new THREE.PlaneGeometry(2.25, 2.25).rotateX(-Math.PI / 2);
   let disposed = false;
   const raiderSlots = [];
 
@@ -872,13 +874,14 @@ export async function attachReal3dSkin(engine, scanned, {
     attachHeroWeapons(actor.model, slot.hKey, glowTex);
     const footRing = new THREE.Mesh(
       ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: roleColors[slot.role] || 0x4cc9ff, transparent: true, opacity: 0.54,
-        side: THREE.DoubleSide, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      createSoftUnitRingMaterial(roleColors[slot.role] || 0x4cc9ff, vfxTime, {
+        opacity: 0.64,
+        innerR: 0.76,
+        outerR: 0.92,
       })
     );
     footRing.position.y = 0.15;
+    footRing.renderOrder = 5;
     actor.root.add(footRing);
     actor.mixer.update((slot.idx * 0.37) % 3.0);
     slot.actor = actor;

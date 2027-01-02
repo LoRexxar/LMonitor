@@ -575,7 +575,7 @@ export function mountedFigures(track,noiseMap,signal,redraw) {
     function request(file) {
         if(!pending.has(file)) pending.set(file,(async()=>{
             const [{GLTFLoader},{clone},{fetchModelBytes}]=await Promise.all([
-                import('./GLTFLoader.js'),import('./SkeletonUtils.js'),import('./models.js?v=live30')
+                import('./GLTFLoader.js'),import('./SkeletonUtils.js'),import('./models.js?v=live31')
             ]);
             signal.throwIfAborted();
             const bytes=await fetchModelBytes(file,track.assets,new URL('./assets/',import.meta.url).href,signal);

@@ -1,13 +1,14 @@
 import * as THREE from '../three.module.min.js';
 import { GLTFLoader } from '../GLTFLoader.js';
 import * as SkeletonUtils from '../SkeletonUtils.js';
-import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live30';
+import { BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS, HERO_DEFS, fetchModelBytes } from '../models.js?v=live31';
 import { resolve2903RealmState, resolveBossActionState, resolveSimChoreography } from './director.js?v=10';
 import {
   createStudioEnvironment,
   createCosmicSkyDome,
   createArenaVista,
   applyBossRimShader,
+  applyUnitPbrShader,
   createCombatActionVfx,
   attachHeroWeapons,
   createBurstAndScorchVfx,
@@ -21,7 +22,14 @@ import {
   createGroundVoidRayMaterial,
   createGroundRayMistMaterial,
   createEnergyRibbonBeamMaterial,
-} from './visual-fx.js?v=7';
+  createSoftUnitRingMaterial,
+  createWoWTargetRingMaterial,
+  createSpectralGhostMaterial,
+  createCrystalVeinMaterial,
+  createRunicAuraRingMaterial,
+  createVoidPortalShaderMaterial,
+  createEyeOfMidnightMaterial,
+} from './visual-fx.js?v=8';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -646,18 +654,20 @@ function createWowFissureMaterial(timeUniform) {
   });
 }
 
-// 2909 暮光处决高精金属符文战锤（替代像素方块巨锤）。
-function createSculptedTwilightHammer(glowTex) {
+// 2909 暮光处决高精金属符文战锤（锻造微粒陨铁 + 锻金箍 + 发光晶脉符文锤面，告别无纹理塑料块）。
+function createSculptedTwilightHammer(glowTex, timeUniform) {
   const root = new THREE.Group();
+  const grainTex = createStoneMicroGrainTexture();
   const ironMat = new THREE.MeshStandardMaterial({
-    color: 0x3b354a, metalness: 0.82, roughness: 0.28,
+    color: 0x352e46, metalness: 0.86, roughness: 0.30, envMapIntensity: 1.35,
+    bumpMap: grainTex, bumpScale: 0.08,
   });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xe6b85c, metalness: 0.88, roughness: 0.22, emissive: 0x4a2f08, emissiveIntensity: 0.45,
+    color: 0xe6b85c, metalness: 0.90, roughness: 0.22, envMapIntensity: 1.42,
+    emissive: 0x4a2f08, emissiveIntensity: 0.38,
   });
-  const runeMat = new THREE.MeshStandardMaterial({
-    color: 0x99d6ff, emissive: 0x5cc4ff, emissiveIntensity: 1.6, roughness: 0.15, metalness: 0.2,
-  });
+  const runeMat = createCrystalVeinMaterial(0x6ecaff, timeUniform, { emissiveBoost: 1.25 });
+  const runeBandMat = createRunicAuraRingMaterial(0x7dd3fc, timeUniform, 0.92);
   // 战锤长柄与尾饰
   const haft = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 7.6, 16), ironMat);
   haft.position.y = -3.6;
@@ -672,7 +682,7 @@ function createSculptedTwilightHammer(glowTex) {
     flange.position.x = s * 3.25;
     const face = new THREE.Mesh(new THREE.CylinderGeometry(1.48, 1.72, 0.52, 8).rotateZ(Math.PI / 2), runeMat);
     face.position.x = s * 4.02;
-    const runeBand = new THREE.Mesh(new THREE.TorusGeometry(1.62, 0.15, 10, 24).rotateY(Math.PI / 2), runeMat);
+    const runeBand = new THREE.Mesh(new THREE.TorusGeometry(1.64, 0.14, 10, 28).rotateY(Math.PI / 2), runeBandMat);
     runeBand.position.x = s * 1.75;
     root.add(flange, face, runeBand);
   }
@@ -680,25 +690,21 @@ function createSculptedTwilightHammer(glowTex) {
   const coreGem = new THREE.Mesh(new THREE.OctahedronGeometry(1.15, 1), runeMat);
   coreGem.scale.set(0.75, 1.25, 1.1);
   const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-    color: 0x8cd2ff, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.65, depthWrite: false,
+    color: 0x8cd2ff, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.52, depthWrite: false,
   }));
-  halo.scale.set(9.5, 9.5, 1);
+  halo.scale.set(8.6, 8.6, 1);
   root.add(haft, grip, pommel, head, collar, coreGem, halo);
   return root;
 }
 
-// 2902 飞行艾泽里特晶体簇（高光晶面 + 内部能量辉光，替代低模八面体方块）。
-function createSculptedCrystal(isSplit, glowTex) {
+// 2902/2910 艾泽里特矿物晶体簇（深核矿脉着色器 + 切割晶面高光 + 锻金副晶，彻底告别塑料八面体）。
+function createSculptedCrystal(isSplit, glowTex, timeUniform) {
   const root = new THREE.Group();
-  const mainCol = isSplit ? 0xf052c8 : 0x3ec8ff;
-  const emCol = isSplit ? 0x99187c : 0x0f7ab8;
-  const shardMat = new THREE.MeshStandardMaterial({
-    color: mainCol, emissive: emCol, emissiveIntensity: 0.95,
-    roughness: 0.16, metalness: 0.35, flatShading: true,
-  });
+  const mainCol = isSplit ? 0xe848c4 : 0x3ec8ff;
+  const shardMat = createCrystalVeinMaterial(mainCol, timeUniform, { emissiveBoost: 1.15 });
   const goldMat = new THREE.MeshStandardMaterial({
-    color: 0xffcf58, emissive: 0x8f5508, emissiveIntensity: 0.55,
-    roughness: 0.22, metalness: 0.85,
+    color: 0xf0be54, emissive: 0x704208, emissiveIntensity: 0.42,
+    roughness: 0.20, metalness: 0.88, envMapIntensity: 1.4,
   });
   const main = new THREE.Mesh(new THREE.OctahedronGeometry(0.92, 0), shardMat);
   main.scale.set(0.68, 1.75, 0.68);
@@ -711,9 +717,9 @@ function createSculptedCrystal(isSplit, glowTex) {
     root.add(side);
   }
   const spr = new THREE.Sprite(new THREE.SpriteMaterial({
-    color: mainCol, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.55, depthWrite: false,
+    color: mainCol, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.46, depthWrite: false,
   }));
-  spr.scale.set(4.6, 4.6, 1);
+  spr.scale.set(4.4, 4.4, 1);
   root.add(spr);
   return root;
 }
@@ -892,8 +898,8 @@ function bindSharedColor(shaderMat, origMat) {
   return shaderMat;
 }
 
-// 2910 残影回响：用真实魔兽英雄模型克隆出半透明虚空幻影（替代紫色像素方块骑士）。
-function createSpectralEcho(gltf, glowTex) {
+// 2910 残影回响：用真实魔兽英雄模型克隆出深核菲涅尔虚空幻影（告别紫色半透明果冻塑料）。
+function createSpectralEcho(gltf, glowTex, timeUniform) {
   const root = new THREE.Group();
   const model = SkeletonUtils.clone(gltf.scene);
   model.updateMatrixWorld(true);
@@ -903,16 +909,7 @@ function createSpectralEcho(gltf, glowTex) {
   const scale = 3.25 / Math.max(0.1, size.y);
   model.scale.setScalar(scale);
   model.position.y = -box.min.y * scale;
-  const ghostMat = new THREE.MeshStandardMaterial({
-    color: 0xc066ff,
-    emissive: 0x8e38e8,
-    emissiveIntensity: 1.15,
-    transparent: true,
-    opacity: 0.62,
-    roughness: 0.3,
-    metalness: 0.15,
-    depthWrite: false,
-  });
+  const ghostMat = createSpectralGhostMaterial(0xb45cff, timeUniform);
   model.traverse(o => {
     if (!o.isMesh) return;
     o.material = ghostMat;
@@ -920,10 +917,10 @@ function createSpectralEcho(gltf, glowTex) {
     o.renderOrder = 5;
   });
   const aura = new THREE.Sprite(new THREE.SpriteMaterial({
-    color: 0xc574ff, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.55, depthWrite: false,
+    color: 0xc574ff, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.48, depthWrite: false,
   }));
   aura.position.y = 1.6;
-  aura.scale.set(5.2, 5.2, 1);
+  aura.scale.set(4.8, 4.8, 1);
   root.add(model, aura);
   if (gltf.animations?.length) {
     const mixer = new THREE.AnimationMixer(model);
@@ -1020,9 +1017,7 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
   const orbMat = createWowOrbMaterial(vfxTime);
   orbMat.uniforms.uColor.value.setHex(0x9333ea);
   const orbRingGeo = new THREE.TorusGeometry(1.38, 0.09, 8, 28);
-  const orbRingMat = new THREE.MeshBasicMaterial({
-    color: 0xe879f9, transparent: true, opacity: 0.78, depthWrite: false, blending: THREE.AdditiveBlending,
-  });
+  const orbRingMat = createRunicAuraRingMaterial(0xe879f9, vfxTime, 0.85);
   const orbGroundMat = new THREE.ShaderMaterial({
     uniforms: { uTime: vfxTime },
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3,
@@ -1200,34 +1195,8 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     return g;
   }) : [];
 
-  // 3)「幻影回响」4 个真实虚空幽影分身（暗黑午夜虚空内核 + 亮紫电弧菲涅尔轮廓 + 漂浮暗影波纹，还原魔兽真实幽影分身质感）
-  const cloneGhostMat = new THREE.MeshStandardMaterial({
-    color: 0x1a0836,
-    emissive: 0x4c1d95,
-    emissiveIntensity: 0.85,
-    transparent: true,
-    opacity: 0.82,
-    roughness: 0.32,
-    metalness: 0.12,
-    depthWrite: false,
-  });
-  cloneGhostMat.customProgramCacheKey = () => 'kethrezar-void-phantom-v1';
-  cloneGhostMat.onBeforeCompile = shader => {
-    shader.uniforms.uTime = vfxTime;
-    shader.vertexShader = 'varying vec3 vPhantomWorld;\n' + shader.vertexShader.replace(
-      '#include <begin_vertex>',
-      '#include <begin_vertex>\nvPhantomWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;'
-    );
-    shader.fragmentShader = 'uniform float uTime; varying vec3 vPhantomWorld;\n' + shader.fragmentShader.replace(
-      '#include <emissivemap_fragment>',
-      `#include <emissivemap_fragment>
-       float pNdv = clamp(abs(dot(normalize(vNormal), normalize(vViewPosition))), 0.0, 1.0);
-       float pFres = pow(1.0 - pNdv, 2.1);
-       float pSmoke = 0.5 + 0.5 * sin(vPhantomWorld.y * 3.8 - uTime * 4.5 + vPhantomWorld.x * 1.7);
-       totalEmissiveRadiance = mix(vec3(0.08, 0.02, 0.18), vec3(0.92, 0.38, 1.0), clamp(pFres * 1.18 + pSmoke * 0.20, 0.0, 1.0)) * 1.35;
-       diffuseColor.a = clamp(0.46 + pFres * 0.52 + pSmoke * 0.08, 0.42, 0.94);`
-    );
-  };
+  // 3)「幻影回响」4 个真实虚空幽影分身（共享 Premultiplied Alpha 暗核虚空幽影着色器）
+  const cloneGhostMat = createSpectralGhostMaterial(0x9b4dff, vfxTime);
   const cloneActors = Array.from({ length: 4 }, (_, cIdx) => {
     const g = new THREE.Group();
     let mixer = null;
@@ -1272,24 +1241,24 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
       curAct = pick;
     };
     const baseRing = new THREE.Mesh(
-      new THREE.RingGeometry(2.6, 3.2, 32).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.82, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.PlaneGeometry(6.8, 6.8).rotateX(-Math.PI / 2),
+      createSoftUnitRingMaterial(0xc084fc, vfxTime, { opacity: 0.86, innerR: 0.78, outerR: 0.94 })
     );
     baseRing.position.y = 0.14;
     const aura = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     aura.position.y = 4.5;
-    aura.scale.set(9.5, 9.5, 1);
+    aura.scale.set(9.0, 9.0, 1);
     g.add(baseRing, aura);
     g.visible = false;
     root.add(g);
     return { g, baseRing, aura, mixer, play };
   });
 
-  // 高精暴雪虚空激光束（内芯纤细亮白紫核心 + 外层半透明流光虚空鞘 + 地面预警通道 + 发射/命中辉光球，彻底告别粗糙粗粉柱）
-  const coreGeo = new THREE.CylinderGeometry(0.13, 0.13, 1, 12, 1, true).rotateX(Math.PI / 2);
-  const sheathGeo = new THREE.CylinderGeometry(0.32, 0.32, 1, 16, 1, true).rotateX(Math.PI / 2);
+  // 高精暴雪虚空波动丝带激光束（双正交波纹丝带 + 贴地预警光道，彻底告别圆柱塑料棒与死白内核）
+  const ribHGeo = new THREE.PlaneGeometry(0.92, 1, 1, 24).rotateX(-Math.PI / 2);
+  const ribVGeo = new THREE.PlaneGeometry(0.92, 1, 1, 24).rotateX(-Math.PI / 2).rotateZ(Math.PI / 2);
   const laneGeo = new THREE.PlaneGeometry(1.75, 1).rotateX(-Math.PI / 2);
   const echoBeams = Array.from({ length: 2 }, () => {
     const laneMat = createWowLaneMaterial(vfxTime);
@@ -1298,29 +1267,34 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     laneMesh.renderOrder = 4;
     laneMesh.visible = false;
 
-    const aimMat = new THREE.MeshBasicMaterial({
-      color: 0xff5a87, transparent: true, opacity: 0.78, depthWrite: false, blending: THREE.AdditiveBlending,
-    });
-    const aimMesh = new THREE.Mesh(coreGeo, aimMat);
-    aimMesh.renderOrder = 6;
+    const aimMat = createEnergyRibbonBeamMaterial(vfxTime);
+    aimMat.uniforms.uColor.value.setHex(0xff5a87);
+    aimMat.uniforms.uMode.value = 1.0;
+    aimMat.uniforms.uLen.value = 36.0;
+    aimMat.color = aimMat.uniforms.uColor.value;
+    const aimMesh = new THREE.Group();
+    const aimH = new THREE.Mesh(ribHGeo, aimMat);
+    const aimV = new THREE.Mesh(ribVGeo, aimMat);
+    aimH.renderOrder = aimV.renderOrder = 6;
+    aimMesh.add(aimH, aimV);
     aimMesh.visible = false;
 
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xffe8ff, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending,
-    });
-    const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-    coreMesh.renderOrder = 7;
-    coreMesh.visible = false;
-
-    const sheathMat = createWowBeamMaterial(vfxTime);
+    const sheathMat = createEnergyRibbonBeamMaterial(vfxTime);
     sheathMat.uniforms.uColor.value.setHex(0xc026d3);
     sheathMat.uniforms.uMode.value = 0.0;
-    const sheathMesh = new THREE.Mesh(sheathGeo, sheathMat);
-    sheathMesh.renderOrder = 6;
+    sheathMat.uniforms.uLen.value = 36.0;
+    const sheathMesh = new THREE.Group();
+    const shH = new THREE.Mesh(ribHGeo, sheathMat);
+    const shV = new THREE.Mesh(ribVGeo, sheathMat);
+    shH.renderOrder = shV.renderOrder = 7;
+    sheathMesh.add(shH, shV);
     sheathMesh.visible = false;
 
+    const coreMesh = new THREE.Group();
+    coreMesh.visible = false;
+
     const muzzle = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xf0abfc, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xf0abfc, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     muzzle.scale.set(4.5, 4.5, 1);
     muzzle.visible = false;
@@ -1329,14 +1303,11 @@ function create2903EncounterVfx(D, bossGltf, glowTex, vfxTime) {
     return { laneMesh, laneMat, aimMesh, aimMat, coreMesh, sheathMesh, muzzle };
   });
 
-  // 幻影之怒爆发波 + 分身被射线清除爆裂环（3 个）
+  // 幻影之怒爆发波 + 分身被射线清除爆裂环（Premultiplied Alpha 发光波环，告别硬边塑料圆环）
   const burstRings = Array.from({ length: 3 }, (_, idx) => {
     const mesh = new THREE.Mesh(
-      new THREE.RingGeometry(0.76, 1.0, 48).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({
-        color: idx === 0 ? 0xf59e0b : 0xf0abfc,
-        transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending,
-      })
+      new THREE.PlaneGeometry(2.0, 2.0).rotateX(-Math.PI / 2),
+      createSoftUnitRingMaterial(idx === 0 ? 0xf59e0b : 0xf0abfc, vfxTime, { opacity: 0.88, innerR: 0.74, outerR: 0.96 })
     );
     mesh.position.y = 0.25;
     mesh.visible = false;
@@ -1848,26 +1819,32 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
   // 5) 场景 3D 立体道具（结晶柱 / 泰坦矩阵 / 通透护盾穹顶 / 虚空裂隙与黑洞 / 英雄幽影残影 / 暮光巨锤 / 传送门 / 圣光新月 / 星体 / 活体魔像或游荡虚空体）
   const makeMatrixMesh = () => {
     const g = new THREE.Group();
-    const goldMat = new THREE.MeshStandardMaterial({ color: 0xdcb464, metalness: 0.84, roughness: 0.24, emissive: 0x3b2608, emissiveIntensity: 0.28 });
+    const goldMat = new THREE.MeshStandardMaterial({
+      color: 0xdcb464, metalness: 0.88, roughness: 0.22, envMapIntensity: 1.4,
+      emissive: 0x3b2608, emissiveIntensity: 0.28,
+    });
     const base = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.75, 0.55, 8), goldMat);
     base.position.y = 0.28;
     const py = new THREE.Mesh(
       new THREE.OctahedronGeometry(1.15, 0),
-      new THREE.MeshStandardMaterial({ color: 0x2299e6, emissive: 0x0ea5e9, emissiveIntensity: 1.05, metalness: 0.45, roughness: 0.14, flatShading: true })
+      createCrystalVeinMaterial(0x38bdf8, vfxTime, { emissiveBoost: 1.18 })
     );
     py.scale.set(0.82, 2.05, 0.82);
     py.position.y = 2.75;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.11, 10, 32).rotateX(Math.PI / 2), goldMat);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(1.72, 0.11, 10, 32).rotateX(Math.PI / 2),
+      createRunicAuraRingMaterial(0x60d5ff, vfxTime, 0.88)
+    );
     ring.position.y = 2.35;
     const padMat = createWowZoneDecalMaterial(vfxTime, 0x38bdf8, 8.0);
     const pad = new THREE.Mesh(zoneGeo, padMat);
     pad.position.y = 0.12;
     pad.scale.setScalar(2.45);
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0x60d5ff, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0x60d5ff, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     halo.position.y = 2.75;
-    halo.scale.set(5.2, 5.2, 1);
+    halo.scale.set(5.0, 5.0, 1);
     g.add(base, py, ring, pad, halo);
     return { g, py, ring, halo };
   };
@@ -1940,19 +1917,29 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     const body = new THREE.Mesh(new THREE.IcosahedronGeometry(1.18, 2), bodyMat);
     body.scale.set(0.84, 1.38, 0.84);
     body.position.y = 2.2;
+    const orbitMat = createRunicAuraRingMaterial(0xa855f7, vfxTime, 0.84);
+    const orbitA = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.08, 8, 32), orbitMat);
+    orbitA.position.y = 2.2;
+    orbitA.rotation.set(0.82, 0.35, 0);
+    const orbitB = new THREE.Mesh(new THREE.TorusGeometry(1.88, 0.06, 8, 32), orbitMat);
+    orbitB.position.y = 2.2;
+    orbitB.rotation.set(-0.68, -0.45, 0.4);
     const poolMat = createWowZoneDecalMaterial(vfxTime, 0xa855f7, 9.0);
     const pool = new THREE.Mesh(zoneGeo, poolMat);
     pool.position.y = 0.14;
     pool.scale.setScalar(1.9);
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.38, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     halo.position.y = 2.2;
-    halo.scale.set(4.4, 4.4, 1);
-    g.add(body, pool, halo);
+    halo.scale.set(4.2, 4.2, 1);
+    g.add(body, orbitA, orbitB, pool, halo);
     return {
       g,
       body,
+      orbitA,
+      orbitB,
+      orbitMat,
       ring: { material: { color: poolMat.uniforms.tint.value } },
       halo,
     };
@@ -1960,20 +1947,26 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
 
   const makePortalMesh = () => {
     const g = new THREE.Group();
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0xd4a44a, metalness: 0.88, roughness: 0.24, envMapIntensity: 1.4,
+      emissive: 0x3b2208, emissiveIntensity: 0.30,
+    });
+    const frame = new THREE.Mesh(new THREE.TorusGeometry(2.75, 0.16, 12, 36), frameMat);
     const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(2.6, 0.26, 12, 36),
-      new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.88, depthWrite: false })
+      new THREE.TorusGeometry(2.55, 0.22, 12, 36),
+      createRunicAuraRingMaterial(0xc084fc, vfxTime, 0.90)
     );
     const vortex = new THREE.Mesh(
-      new THREE.CircleGeometry(2.4, 28),
-      new THREE.MeshBasicMaterial({ color: 0x1e0738, transparent: true, opacity: 0.84, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.PlaneGeometry(5.6, 5.6),
+      createVoidPortalShaderMaterial(0xb05cff, vfxTime)
     );
+    vortex.renderOrder = 5;
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    halo.scale.set(7.5, 7.5, 1);
+    halo.scale.set(7.0, 7.0, 1);
     g.position.y = 3.2;
-    g.add(vortex, ring, halo);
+    g.add(vortex, frame, ring, halo);
     return { g, ring, halo };
   };
 
@@ -1981,20 +1974,20 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     const g = new THREE.Group();
     const arc = new THREE.Mesh(
       new THREE.TorusGeometry(1.0, 0.14, 10, 36, Math.PI * 1.15).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xffe484, transparent: true, opacity: 0.9, depthWrite: false })
+      createRunicAuraRingMaterial(0xffe484, vfxTime, 0.94)
     );
     const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xffd566, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xffd566, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     glow.position.y = 1.6;
-    glow.scale.set(3.2, 3.2, 1);
+    glow.scale.set(3.0, 3.0, 1);
     g.position.y = 0.25;
     g.add(arc, glow);
     return { g, arc, glow };
   };
 
   const crystalProps = Array.from({ length: 10 }, (_, i) => {
-    const c = createSculptedCrystal(i >= 7, glowTex);
+    const c = createSculptedCrystal(i >= 7, glowTex, vfxTime);
     c.visible = false;
     root.add(c);
     return c;
@@ -2040,13 +2033,22 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     model.position.y = -box.min.y * sc;
     model.traverse(o => {
       if (!o.isMesh) return;
-      o.castShadow = false;
+      o.castShadow = true;
       o.receiveShadow = true;
       o.frustumCulled = false;
+      if (o.material) {
+        o.material = o.material.clone();
+        if (typeof o.material.roughness === 'number') o.material.roughness = Math.min(o.material.roughness, 0.78);
+        if (typeof o.material.metalness === 'number') o.material.metalness = Math.max(o.material.metalness, 0.16);
+        if ('envMapIntensity' in o.material) o.material.envMapIntensity = 1.18;
+        if (o.material.map) o.material.map.anisotropy = 8;
+        if (o.material.transparent) o.material.depthWrite = false;
+        applyUnitPbrShader(o.material, { rimColor: colHex ?? 0x9ecaff, rimStrength: 0.50, isAdd: true });
+      }
     });
     const ring = new THREE.Mesh(
-      new THREE.RingGeometry(1.15, 1.55, 28).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: colHex ?? 0x38bdf8, transparent: true, opacity: 0.78, side: THREE.DoubleSide, depthWrite: false })
+      new THREE.PlaneGeometry(3.3, 3.3).rotateX(-Math.PI / 2),
+      createSoftUnitRingMaterial(colHex ?? 0x38bdf8, vfxTime, { opacity: 0.82, innerR: 0.74, outerR: 0.92 })
     );
     ring.position.y = 0.14;
     g.add(model, ring);
@@ -2074,7 +2076,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     return entry;
   }
   const echoProps = Array.from({ length: 6 }, () => {
-    const e = ghostGltf ? createSpectralEcho(ghostGltf, glowTex) : makeWraithMesh().g;
+    const e = ghostGltf ? createSpectralEcho(ghostGltf, glowTex, vfxTime) : makeWraithMesh().g;
     e.visible = false;
     root.add(e);
     return e;
@@ -2091,7 +2093,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     root.add(c.g);
     return c;
   });
-  const hammerProp = createSculptedTwilightHammer(glowTex);
+  const hammerProp = createSculptedTwilightHammer(glowTex, vfxTime);
   hammerProp.visible = false;
   root.add(hammerProp);
 
@@ -2419,12 +2421,19 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
             w.body.material.emissive.setHex(col);
             w.ring.material.color.setHex(col);
             w.halo.material.color.setHex(col);
+            if (w.orbitMat) w.orbitMat.color.setHex(col);
+            if (w.orbitA) {
+              w.orbitA.rotation.z = tSec * 1.4 + piWraith;
+              w.orbitB.rotation.z = -tSec * 1.8 - piWraith;
+            }
             if (item.kind === 'star') {
               w.body.rotation.y = tSec * 1.2;
               w.body.position.y = 2.4 + 0.22 * Math.sin(tSec * 2.8 + piWraith);
+              if (w.orbitA) { w.orbitA.position.y = w.body.position.y; w.orbitB.position.y = w.body.position.y; }
             } else {
               w.body.rotation.y = isMovingProp ? Math.atan2(item.xEnd - item.x, (item.zEnd ?? item.z) - item.z) : 0;
               w.body.position.y = 2.1 + 0.14 * Math.sin(tSec * 2.4 + piWraith);
+              if (w.orbitA) { w.orbitA.position.y = w.body.position.y; w.orbitB.position.y = w.body.position.y; }
             }
           }
         } else if (item.kind === 'portal' && piPortal < portalProps.length) {
@@ -2458,31 +2467,43 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
   const root = new THREE.Group();
   if (!D?.sim) return { root, update() {} };
 
+  const stoneGrain = createStoneMicroGrainTexture();
   const makeConduit = (x, z, colorHex) => {
     const g = new THREE.Group();
     g.position.set(x, 0, z);
     const col = new THREE.Color(colorHex);
     const pillar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.55, 0.95, 4.6, 6),
-      new THREE.MeshStandardMaterial({ color: 0x1e182a, metalness: 0.55, roughness: 0.35, emissive: col, emissiveIntensity: 0.45 })
+      new THREE.CylinderGeometry(0.55, 0.95, 4.6, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0x201a2e, metalness: 0.72, roughness: 0.34, envMapIntensity: 1.32,
+        bumpMap: stoneGrain, bumpScale: 0.08, emissive: col, emissiveIntensity: 0.24,
+      })
     );
+    pillar.castShadow = true;
+    pillar.receiveShadow = true;
     pillar.position.y = 2.3;
+    const collar = new THREE.Mesh(
+      new THREE.TorusGeometry(0.88, 0.12, 8, 24).rotateX(Math.PI / 2),
+      new THREE.MeshStandardMaterial({ color: 0xdcb464, metalness: 0.88, roughness: 0.22, envMapIntensity: 1.4 })
+    );
+    collar.position.y = 4.4;
     const crown = new THREE.Mesh(
       new THREE.OctahedronGeometry(1.05, 0),
-      new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 1.35, roughness: 0.2, metalness: 0.25 })
+      createCrystalVeinMaterial(colorHex, vfxTime, { emissiveBoost: 1.25 })
     );
     crown.position.y = 5.5;
     const baseRing = new THREE.Mesh(
-      new THREE.TorusGeometry(2.1, 0.14, 10, 32).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.72, depthWrite: false })
+      new THREE.PlaneGeometry(4.8, 4.8).rotateX(-Math.PI / 2),
+      createWowZoneDecalMaterial(vfxTime, colorHex, 8.0)
     );
-    baseRing.position.y = 0.16;
+    baseRing.position.y = 0.14;
+    baseRing.renderOrder = 3;
     const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: col, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: col, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     glow.position.y = 5.5;
-    glow.scale.set(4.8, 4.8, 1);
-    g.add(pillar, crown, baseRing, glow);
+    glow.scale.set(4.6, 4.6, 1);
+    g.add(pillar, collar, crown, baseRing, glow);
     g.visible = false;
     root.add(g);
     return { g, crown, baseRing };
@@ -2504,43 +2525,40 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
     g.position.set(x, 0.14, z);
     const col = new THREE.Color(colorHex);
     const outer = new THREE.Mesh(
-      new THREE.TorusGeometry(radius, 0.24, 12, 36).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.85, depthWrite: false })
+      new THREE.PlaneGeometry(radius * 2.25, radius * 2.25).rotateX(-Math.PI / 2),
+      createWowZoneDecalMaterial(vfxTime, colorHex, 9.0)
     );
-    const core = new THREE.Mesh(
-      new THREE.CircleGeometry(radius * 0.88, 28).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x12061f, transparent: true, opacity: 0.82, depthWrite: false })
-    );
+    outer.renderOrder = 4;
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: col, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: col, transparent: true, opacity: 0.46, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
     halo.position.y = 1.1;
-    halo.scale.set(radius * 2.2, radius * 2.2, 1);
-    g.add(core, outer, halo);
+    halo.scale.set(radius * 2.0, radius * 2.0, 1);
+    g.add(outer, halo);
     g.visible = false;
     root.add(g);
     return { g, outer };
   };
 
-  // 1) 2909 至暗之眸 + 传送门漩涡
+  // 1) 2909 至暗之眸 + 传送门漩涡（竖裂虚空瞳孔着色器 + 流动符文双环）
   const eyeGroup = new THREE.Group();
   eyeGroup.position.set(0, 4.2, -12);
   const eyeCore = new THREE.Mesh(
-    new THREE.SphereGeometry(1.7, 24, 16),
-    new THREE.MeshStandardMaterial({ color: 0x3b1366, emissive: 0x9b4dff, emissiveIntensity: 1.5, roughness: 0.25, metalness: 0.3 })
+    new THREE.SphereGeometry(1.75, 28, 20),
+    createEyeOfMidnightMaterial(vfxTime)
   );
   const eyeRingA = new THREE.Mesh(
-    new THREE.TorusGeometry(2.7, 0.15, 10, 36),
-    new THREE.MeshBasicMaterial({ color: 0xc58cff, transparent: true, opacity: 0.85 })
+    new THREE.TorusGeometry(2.7, 0.14, 10, 36),
+    createRunicAuraRingMaterial(0xc58cff, vfxTime, 0.90)
   );
   const eyeRingB = new THREE.Mesh(
-    new THREE.TorusGeometry(3.4, 0.12, 10, 36),
-    new THREE.MeshBasicMaterial({ color: 0xff62a8, transparent: true, opacity: 0.72 })
+    new THREE.TorusGeometry(3.4, 0.11, 10, 36),
+    createRunicAuraRingMaterial(0xff62a8, vfxTime, 0.84)
   );
   const eyeGlow = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glowTex, color: 0xb16bff, transparent: true, opacity: 0.78, blending: THREE.AdditiveBlending, depthWrite: false,
+    map: glowTex, color: 0xb16bff, transparent: true, opacity: 0.56, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
-  eyeGlow.scale.set(8.8, 8.8, 1);
+  eyeGlow.scale.set(8.2, 8.2, 1);
   eyeGroup.add(eyeCore, eyeRingA, eyeRingB, eyeGlow);
   eyeGroup.visible = false;
   root.add(eyeGroup);
@@ -2550,54 +2568,75 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
   const conduitA = makeConduit(9, 6, 0xb76bff);
   const conduitFar = makeConduit(23, 5, 0xc36eff);
 
-  // 3) 圣光新月护盾穹顶 & 解救圣光之柱
+  // 3) 圣光新月护盾穹顶 & 解救圣光之柱（羽化垂直圣光幕，告别硬边塑料黄柱）
   const radiantDome = makeDome(-10, 9, 7.0, 0xffe494);
   const lightPillars = new THREE.Group();
+  const pillarGeo = new THREE.CylinderGeometry(1.0, 1.3, 1.0, 24, 1, true);
+  pillarGeo.translate(0, 0.5, 0);
+  const pillarMat = createSoakBeaconMaterial(vfxTime);
+  pillarMat.uniforms.uColor.value.setHex(0xffe084);
+  pillarMat.uniforms.uAlpha.value = 0.65;
   for (const [px, pz] of [[7, 3], [9, 6]]) {
-    const beam = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.0, 1.3, 14, 16, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0xffe084, transparent: true, opacity: 0.52, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false })
-    );
-    beam.position.set(px, 7, pz);
+    const beam = new THREE.Mesh(pillarGeo, pillarMat);
+    beam.position.set(px, 0.12, pz);
+    beam.scale.set(1.15, 14, 1.15);
     lightPillars.add(beam);
   }
   lightPillars.visible = false;
   root.add(lightPillars);
 
-  // 4) 永恒细丝奇点黑洞
+  // 4) 永恒细丝奇点黑洞（光子环菲涅尔黑洞核 + 对数螺线虚空吸积盘）
   const singularity = new THREE.Group();
   singularity.position.set(19, 2.2, 5);
   const bhCore = new THREE.Mesh(
-    new THREE.SphereGeometry(2.1, 24, 16),
-    new THREE.MeshBasicMaterial({ color: 0x05020a })
+    new THREE.SphereGeometry(2.1, 28, 20),
+    new THREE.ShaderMaterial({
+      vertexShader: `
+        varying vec3 vN, vV;
+        void main() {
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vV = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying vec3 vN, vV;
+        void main() {
+          float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+          float photon = pow(1.0 - ndv, 3.6);
+          vec3 col = vec3(0.008, 0.003, 0.018) + vec3(0.82, 0.42, 1.0) * photon * 1.45;
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
+    })
   );
   const bhDisk = new THREE.Mesh(
-    new THREE.TorusGeometry(3.8, 0.45, 12, 42).rotateX(Math.PI * 0.42),
-    new THREE.MeshBasicMaterial({ color: 0xb05cff, transparent: true, opacity: 0.85, depthWrite: false })
+    new THREE.PlaneGeometry(9.6, 9.6).rotateX(Math.PI * 0.42),
+    createVoidPortalShaderMaterial(0xb05cff, vfxTime)
   );
   const bhHalo = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glowTex, color: 0x9945ff, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+    map: glowTex, color: 0x9945ff, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
-  bhHalo.scale.set(11, 11, 1);
+  bhHalo.scale.set(10.2, 10.2, 1);
   singularity.add(bhCore, bhDisk, bhHalo);
   singularity.visible = false;
   root.add(singularity);
 
   // 5) 天启 / 末日天降陨石
-  const twilightMeteor = createSculptedMeteor(glowTex);
+  const twilightMeteor = createSculptedMeteor(glowTex, vfxTime);
   twilightMeteor.scale.setScalar(1.35);
   twilightMeteor.visible = false;
   root.add(twilightMeteor);
 
-  // 6) 吞噬世界之魂虚空风暴
+  // 6) 吞噬世界之魂虚空风暴（流动符文能量双环）
   const worldsoulVortex = new THREE.Group();
   const wsRingA = new THREE.Mesh(
-    new THREE.TorusGeometry(5.5, 0.26, 12, 42).rotateX(Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0xb95cff, transparent: true, opacity: 0.82, depthWrite: false })
+    new THREE.TorusGeometry(5.5, 0.24, 12, 42).rotateX(Math.PI / 2),
+    createRunicAuraRingMaterial(0xb95cff, vfxTime, 0.88)
   );
   const wsRingB = new THREE.Mesh(
-    new THREE.TorusGeometry(8.2, 0.18, 12, 48).rotateX(Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: 0xff5a84, transparent: true, opacity: 0.72, depthWrite: false })
+    new THREE.TorusGeometry(8.2, 0.16, 12, 48).rotateX(Math.PI / 2),
+    createRunicAuraRingMaterial(0xff5a84, vfxTime, 0.82)
   );
   worldsoulVortex.add(wsRingA, wsRingB);
   worldsoulVortex.visible = false;
@@ -2607,14 +2646,14 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
   const crystalRing = [];
   if (D.key === 2910) {
     for (let j = 0; j < 5; j++) {
-      const c = createSculptedCrystal(false, glowTex);
+      const c = createSculptedCrystal(false, glowTex, vfxTime);
       c.scale.setScalar(1.35);
       c.visible = false;
       root.add(c);
       crystalRing.push(c);
     }
   }
-  const livingCrystal = D.key === 2910 ? createSculptedCrystal(true, glowTex) : null;
+  const livingCrystal = D.key === 2910 ? createSculptedCrystal(true, glowTex, vfxTime) : null;
   if (livingCrystal) {
     livingCrystal.position.set(15, 0, -3);
     livingCrystal.scale.setScalar(1.9);
@@ -2694,7 +2733,7 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
       }
       if (has('singularity')) {
         singularity.visible = true;
-        bhDisk.rotation.z = elapsedSec * 2.6;
+        bhDisk.rotation.y = elapsedSec * 1.4;
         singularity.scale.setScalar(0.95 + 0.12 * Math.sin(elapsedSec * 4.5));
       }
       if (has('twilightMeteor') && f < 0.82) {
@@ -2744,13 +2783,13 @@ function createSimEncounterProps(D, glowTex, vfxTime) {
       }
       if (has('voidRiftCenter') && riftCenter) {
         riftCenter.g.visible = true;
-        riftCenter.outer.rotation.z = elapsedSec * 1.8;
+        riftCenter.outer.rotation.y = elapsedSec * 1.2;
       }
       if (has('voidRiftPair') && riftPairA && riftPairB) {
         riftPairA.g.visible = true;
         riftPairB.g.visible = true;
-        riftPairA.outer.rotation.z = elapsedSec * 1.8;
-        riftPairB.outer.rotation.z = -elapsedSec * 1.8;
+        riftPairA.outer.rotation.y = elapsedSec * 1.2;
+        riftPairB.outer.rotation.y = -elapsedSec * 1.2;
       }
       if (has('bossShield') && bossShield) {
         bossShield.visible = f < 0.85;
@@ -2837,12 +2876,12 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
         });
         if (glowTex) {
           const origObj = orb.children.slice();
-          const wowObj = createSculptedCrystal(false, glowTex);
+          const wowObj = createSculptedCrystal(false, glowTex, vfxTime);
           orb.add(wowObj);
           swappedGroups.push({ host: orb, origChildren: origObj, wowNode: wowObj });
 
           const origFork = tip.children.slice();
-          const wowFork = createSculptedCrystal(true, glowTex);
+          const wowFork = createSculptedCrystal(true, glowTex, vfxTime);
           tip.add(wowFork);
           swappedGroups.push({ host: tip, origChildren: origFork, wowNode: wowFork });
         }
@@ -2877,7 +2916,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
     if (bossKey === 2902 && glowTex && ch.isGroup && ch.children.length === 2 &&
         ch.children[0]?.isMesh && ch.children[0].geometry?.attributes?.color && ch.children[1]?.isSprite) {
       const origChildren = ch.children.slice();
-      const meteor = createSculptedMeteor(glowTex);
+      const meteor = createSculptedMeteor(glowTex, vfxTime);
       ch.add(meteor);
       swappedGroups.push({ host: ch, origChildren, wowNode: meteor });
       continue;
@@ -2888,7 +2927,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
         ch.children[0].geometry?.attributes?.color && ch.children[1].geometry?.attributes?.color &&
         ch.position.lengthSq() < 0.01) {
       const origChildren = ch.children.slice();
-      const wowHammer = createSculptedTwilightHammer(glowTex);
+      const wowHammer = createSculptedTwilightHammer(glowTex, vfxTime);
       ch.add(wowHammer);
       swappedGroups.push({ host: ch, origChildren, wowNode: wowHammer });
       continue;
@@ -2904,7 +2943,7 @@ function dressMechanicsVfx(scene, vfxTime, guideBars = [], glowTex = null, bossK
       });
       if (hasPurpleGhostMat) {
         const origChildren = ch.children.slice();
-        const echo = createSpectralEcho(ghostGltf, glowTex);
+        const echo = createSpectralEcho(ghostGltf, glowTex, vfxTime);
         ch.add(echo);
         swappedGroups.push({ host: ch, origChildren, wowNode: echo });
         continue;
@@ -3089,45 +3128,13 @@ function createAmbientMotes(colorHex, radius, glowTex) {
   };
 }
 
-// 魔兽经典目标选择圈 + 首领正前方扇形指示箭头。
-function createTargetRing() {
+// 魔兽经典目标选择圈（Premultiplied Alpha：暗墨双槽锐利红环 + 旋转内刻度 + 清晰露石板 + 正前指向三角，告别平涂红盘）。
+function createTargetRing(timeUniform) {
   const root = new THREE.Group();
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: 0xff4636, transparent: true, opacity: 0.88,
-    side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-  });
-  const outer = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.04, 48).rotateX(-Math.PI / 2), ringMat);
-  outer.renderOrder = 6;
-  const innerMat = new THREE.MeshBasicMaterial({
-    color: 0xff4636, transparent: true, opacity: 0.14,
-    side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-  });
-  const inner = new THREE.Mesh(new THREE.CircleGeometry(0.92, 48).rotateX(-Math.PI / 2), innerMat);
-  inner.renderOrder = 5;
-
-  // 正前方三角形指向标（局部 +Z 方向）。
-  const arrowShape = new THREE.Shape();
-  arrowShape.moveTo(0, 1.48);
-  arrowShape.lineTo(-0.34, 1.04);
-  arrowShape.lineTo(0.34, 1.04);
-  arrowShape.closePath();
-  const arrowGeo = new THREE.ShapeGeometry(arrowShape).rotateX(-Math.PI / 2);
-  // ShapeGeometry rotateX(-PI/2) maps +Y -> -Z, so rotateY(PI) aligns tip to +Z.
-  arrowGeo.rotateY(Math.PI);
-  const arrow = new THREE.Mesh(arrowGeo, ringMat);
-  arrow.renderOrder = 6;
-
-  // 左右两侧魔兽风格定位刻痕。
-  const notchGeo = new THREE.PlaneGeometry(0.24, 0.08).rotateX(-Math.PI / 2);
-  for (const side of [-1, 1]) {
-    const n = new THREE.Mesh(notchGeo, ringMat);
-    n.position.set(side * 1.12, 0, 0);
-    n.renderOrder = 6;
-    root.add(n);
-  }
-  root.add(inner, outer, arrow);
+  const mat = createWoWTargetRingMaterial(0xff4636, timeUniform);
+  const disc = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 3.0).rotateX(-Math.PI / 2), mat);
+  disc.renderOrder = 6;
+  root.add(disc);
   root.visible = false;
   return {
     root,
@@ -3142,34 +3149,19 @@ function createTargetRing() {
       const r = Math.max(1.25, spec.radius || 2.5);
       root.scale.setScalar(r);
       const col = spec.hostile === false ? 0x4ef7a5 : 0xff4438;
-      ringMat.color.setHex(col);
-      innerMat.color.setHex(col);
-      arrow.visible = spec.showFacing !== false;
+      mat.color.setHex(col);
+      mat.uniforms.uShowFacing.value = spec.showFacing !== false ? 1.0 : 0.0;
     },
   };
 }
 
-// 玩家脚下青金定位环与朝向箭头，过肩视角下清晰辨认站位和正面。
-function createPlayerRing() {
+// 玩家脚下青金定位环与朝向箭头（Premultiplied Alpha 暗墨描边发光环 + 清晰正面指示）。
+function createPlayerRing(timeUniform) {
   const root = new THREE.Group();
-  const mat = new THREE.MeshBasicMaterial({
-    color: 0x52ffea, transparent: true, opacity: 0.9,
-    side: THREE.DoubleSide, depthWrite: false, toneMapped: false,
-    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
-  });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.92, 1.08, 36).rotateX(-Math.PI / 2), mat);
-  ring.renderOrder = 7;
-  const chevShape = new THREE.Shape();
-  chevShape.moveTo(0, 1.52);
-  chevShape.lineTo(-0.34, 1.06);
-  chevShape.lineTo(0, 1.18);
-  chevShape.lineTo(0.34, 1.06);
-  chevShape.closePath();
-  const chevGeo = new THREE.ShapeGeometry(chevShape).rotateX(-Math.PI / 2);
-  chevGeo.rotateY(Math.PI);
-  const chev = new THREE.Mesh(chevGeo, mat);
-  chev.renderOrder = 7;
-  root.add(ring, chev);
+  const mat = createWoWTargetRingMaterial(0x52ffea, timeUniform);
+  const disc = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 3.0).rotateX(-Math.PI / 2), mat);
+  disc.renderOrder = 7;
+  root.add(disc);
   root.visible = false;
   return {
     root,
@@ -3374,8 +3366,8 @@ export async function attachPtrReal3dSkin({
   const combatVfx = createCombatActionVfx(glowTex);
   const burstScorch = createBurstAndScorchVfx(glowTex);
   const bossSigVfx = createBossSignatureVfx(D.key, cfg, vfxTime, glowTex);
-  const targetRing = createTargetRing();
-  const playerRing = createPlayerRing();
+  const targetRing = createTargetRing(vfxTime);
+  const playerRing = createPlayerRing(vfxTime);
   const bossCastAura = createBossCastAura(cfg.rimColor, glowTex, vfxTime);
   const ambientMotes = createAmbientMotes(cfg.rimColor, D.map?.radius || 52, glowTex);
   skinRoot.add(arenaVista.root, combatVfx.root, burstScorch.root, targetRing.root, playerRing.root, bossCastAura.root, ambientMotes.mesh);
@@ -3407,7 +3399,16 @@ export async function attachPtrReal3dSkin({
           o.material.emissive = new THREE.Color(tintColor);
           o.material.emissiveIntensity = tintIntensity;
         }
-        if (isBoss) applyBossRimShader(o.material, cfg.rimColor, bossRimPow);
+        if (isBoss) {
+          applyBossRimShader(o.material, cfg.rimColor, bossRimPow);
+        } else {
+          const isAddUnit = targetHeight > 2.75 || tintColor != null;
+          applyUnitPbrShader(o.material, {
+            rimColor: tintColor ?? (isAddUnit ? cfg.rimColor : 0xb8dcff),
+            rimStrength: isAddUnit ? 0.48 : 0.34,
+            isAdd: isAddUnit,
+          });
+        }
         tuneMat(o.material);
       }
     });
@@ -3545,20 +3546,20 @@ export async function attachPtrReal3dSkin({
   }
 
   // 4. 英雄团员（复用 9 位魔兽传奇英雄模型，支持首帧后渐进无缝替换）
-  const ringGeo = new THREE.RingGeometry(0.84, 1.04, 28).rotateX(-Math.PI / 2);
+  const ringGeo = new THREE.PlaneGeometry(2.25, 2.25).rotateX(-Math.PI / 2);
   function buildRaiderActor(gltf, hDef, entry, idx) {
     const actor = prepareActor(gltf, hDef.h, null, 0.02);
     attachHeroWeapons(actor.model, entry.hKey || heroKeys[idx], glowTex);
     const footRing = new THREE.Mesh(
       ringGeo,
-      new THREE.MeshBasicMaterial({
-        color: ROLE_COLORS[entry.role] || 0x4cc9ff,
-        transparent: true, opacity: entry.isPlayer ? 0.0 : 0.48,
-        side: THREE.DoubleSide, depthWrite: false,
-        polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
+      createSoftUnitRingMaterial(ROLE_COLORS[entry.role] || 0x4cc9ff, vfxTime, {
+        opacity: entry.isPlayer ? 0.0 : 0.62,
+        innerR: 0.76,
+        outerR: 0.92,
       })
     );
     footRing.position.y = 0.14;
+    footRing.renderOrder = 5;
     actor.root.add(footRing);
     actor.footRing = footRing;
     actor.mixer.update((idx * 0.37) % 3.0);
@@ -3598,9 +3599,17 @@ export async function attachPtrReal3dSkin({
       model.position.y = -box.min.y * scale - 0.1;
       model.traverse(o => {
         if (!o.isMesh) return;
+        o.castShadow = true;
         o.receiveShadow = true;
         o.frustumCulled = false;
-        tuneMat(o.material);
+        if (o.material) {
+          o.material = o.material.clone();
+          if (typeof o.material.roughness === 'number') o.material.roughness = Math.min(o.material.roughness, 0.72);
+          if (typeof o.material.metalness === 'number') o.material.metalness = Math.max(o.material.metalness, 0.24);
+          if ('envMapIntensity' in o.material) o.material.envMapIntensity = 1.24;
+          applyUnitPbrShader(o.material, { rimColor: cfg.rimColor || 0x62d9ff, rimStrength: 0.36, isAdd: true });
+          tuneMat(o.material);
+        }
       });
       root.add(model);
       root.position.set(entry.x, 0.2, entry.z);

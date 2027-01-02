@@ -1354,26 +1354,50 @@ export function create2909XalatathSignatureVfx(timeUniform) {
   portalR.renderOrder = 6;
   root.add(portalL, portalR);
 
-  // 2) 黑帝国巨剑（暗紫能量剑身 + 金色符文脊线，在重击瞬间凌空劈下）
+  // 2) 黑帝国巨剑（锻造黑曜虚空钢 + 流动暗紫符文刃面 + 锻金脊线，告别纯色加法塑料方块）
   const bladePivot = new THREE.Group();
   bladePivot.position.set(1.8, 5.6, 0.6);
-  const bladeMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0x8e3cff).multiplyScalar(1.45),
+  const bladeMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: timeUniform,
+      uColor: { value: new THREE.Color(0x9b4dff) },
+      uAlpha: { value: 0.92 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
     transparent: true,
-    opacity: 0.88,
-    blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
-    toneMapped: false,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN, vV;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying vec3 vN, vV;
+      uniform float uTime, uAlpha;
+      uniform vec3 uColor;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.0);
+        vec3 n = texture2D(uSpellTex, vec2(vUv.x * 1.8, vUv.y * 3.6 - uTime * 1.35)).rgb;
+        float edge = smoothstep(0.32, 0.50, abs(vUv.x - 0.5));
+        vec3 darkSteel = vec3(0.05, 0.025, 0.10);
+        vec3 runeGlow = mix(uColor * 1.25, vec3(1.0, 0.88, 1.0), edge * 0.45 + n.g * 0.35);
+        vec3 col = mix(darkSteel, runeGlow, clamp(edge * 0.92 + fres * 0.65 + n.g * 0.55, 0.0, 1.0));
+        gl_FragColor = vec4(col, clamp((0.76 + edge * 0.24) * uAlpha, 0.0, 0.96));
+        #include <colorspace_fragment>
+      }`,
   });
-  const spineMat = new THREE.MeshBasicMaterial({
-    color: new THREE.Color(0xffd278).multiplyScalar(1.6),
-    transparent: true,
-    opacity: 0.92,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    toneMapped: false,
-  });
+  const spineMat = makeWeaponMat(0xe8be62, 0.90, 0.22, 0x8f5610, 0.55);
+  spineMat.transparent = true;
+  spineMat.opacity = 0.94;
   const bGeo = new THREE.BoxGeometry(0.95, 0.14, 9.8);
   const tGeo = new THREE.ConeGeometry(0.68, 2.6, 4).rotateX(Math.PI * 0.5).rotateZ(Math.PI * 0.25);
   const sGeo = new THREE.BoxGeometry(0.24, 0.18, 9.4);
@@ -1427,7 +1451,7 @@ export function create2909XalatathSignatureVfx(timeUniform) {
       bladePivot.visible = true;
       bladePivot.rotation.set(-1.15 + ease * 1.55, 0.45 - ease * 0.95, 0.25);
       const fade = (1 - Math.max(0, (p - 0.62) / 0.38));
-      bladeMat.opacity = 0.88 * fade;
+      bladeMat.uniforms.uAlpha.value = 0.94 * fade;
       spineMat.opacity = 0.95 * fade;
     } else {
       bladePivot.visible = false;
@@ -1453,37 +1477,24 @@ export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
   root.name = `ptr-boss-${bossKey}-signature`;
   const disposables = [];
   const accent = new THREE.Color(cfg?.rimColor || 0x8ad8ff);
-  const goldMat = makeWeaponMat(0xe5ba62, 0.88, 0.24, 0x4a3410, 0.22);
-  const glowMat = new THREE.MeshBasicMaterial({
-    color: accent.clone().multiplyScalar(1.45),
-    transparent: true,
-    opacity: 0.78,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  });
-  const glowMat2 = new THREE.MeshBasicMaterial({
-    color: accent.clone().lerp(new THREE.Color(0xffd27a), 0.55).multiplyScalar(1.4),
-    transparent: true,
-    opacity: 0.70,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    toneMapped: false,
-  });
-  disposables.push(goldMat, glowMat, glowMat2);
+  const accent2 = accent.clone().lerp(new THREE.Color(0xffd27a), 0.55);
+  const goldMat = makeWeaponMat(0xdca84c, 0.90, 0.22, 0x4a320c, 0.26);
+  const glowMat = createRunicAuraRingMaterial(accent.getHex(), timeUniform, 0.78);
+  const glowMat2 = createRunicAuraRingMaterial(accent2.getHex(), timeUniform, 0.72);
+  const shardMat1 = createCrystalVeinMaterial(accent.getHex(), timeUniform, { emissiveBoost: 1.05 });
+  const shardMat2 = createCrystalVeinMaterial(accent2.getHex(), timeUniform, { emissiveBoost: 1.15 });
+  disposables.push(goldMat, glowMat, glowMat2, shardMat1, shardMat2);
 
   const updaters = [];
   let energy = 0.65;
 
   if (bossKey === 2902) {
-    // 艾泽巨兽：3 颗浮空旋转艾泽里特晶簇
+    // 艾泽巨兽：3 颗浮空旋转艾泽里特矿物晶簇（真实暗核结晶脉络 + 菲涅尔切面）
     const cGeo = new THREE.OctahedronGeometry(0.95, 0);
     disposables.push(cGeo);
     const shards = [];
     for (let i = 0; i < 3; i++) {
-      const m = new THREE.Mesh(cGeo, i === 0 ? glowMat2 : glowMat);
+      const m = new THREE.Mesh(cGeo, i === 0 ? shardMat2 : shardMat1);
       m.scale.set(0.7, 1.85, 0.7);
       root.add(m);
       shards.push(m);
@@ -1528,7 +1539,7 @@ export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
     updaters.push((t, e) => {
       ring1.rotation.set(0.28, 0, t * (0.45 + e * 0.5));
       ring2.rotation.set(-0.22, 0, -t * (0.65 + e * 0.7));
-      glowMat.opacity = 0.48 + e * 0.42;
+      glowMat.uniforms.uAlpha.value = 0.48 + e * 0.42;
     });
   } else if (bossKey === 2905) {
     // 维希拉斯：背脊后方悬浮冰蓝-紫晶虚空电弧环（不遮挡正面轮廓）
@@ -1540,8 +1551,8 @@ export function createBossSignatureVfx(bossKey, cfg, timeUniform, glowTex) {
     updaters.push((t, e) => {
       a1.rotation.set(0.28, 0.25, t * (0.7 + e * 0.7));
       a2.rotation.set(-0.26, -0.25, -t * (0.9 + e * 0.8));
-      glowMat.opacity = 0.28 + e * 0.36;
-      glowMat2.opacity = 0.24 + e * 0.32;
+      glowMat.uniforms.uAlpha.value = 0.34 + e * 0.38;
+      glowMat2.uniforms.uAlpha.value = 0.28 + e * 0.34;
     });
   } else if (bossKey === 2906) {
     // 神谕者：背后神圣金光日轮 + 旋转光铸棱镜
@@ -2059,32 +2070,32 @@ void main() {
   float vein = clamp(discTex.g * discTex2.r * 1.85, 0.0, 1.0);
   float sparks = discTex2.b;
 
-  vec3 darkInk = mix(vec3(0.015, 0.012, 0.032), tint * 0.14, 0.45);
-  vec3 richCol = tint * 1.08;
-  vec3 borderCol = mix(tint * 1.35, vec3(1.0, 0.96, 0.88), 0.34);
-  vec3 hotCol = mix(tint * 1.55, vec3(1.0, 0.97, 0.90), 0.62);
+  vec3 darkInk = mix(vec3(0.014, 0.010, 0.028), tint * 0.14, 0.42);
+  vec3 richCol = tint * 0.96;
+  vec3 borderCol = mix(tint * 1.12, vec3(1.0, 0.96, 0.90), 0.18);
+  vec3 hotCol = mix(tint * 1.22, vec3(1.0, 0.96, 0.90), 0.24);
 
-  // ── Type 0: 暴雪 11.1+ 标准预警圆 / 陨石 / 点名躲避圈（暗墨压边槽 + 锐利 HDR 外唇 + 清晰透出石板 + 锐利倒计时推进环）──
+  // ── Type 0: 暴雪 11.1+ 标准预警圆 / 陨石 / 点名躲避圈（暗墨压边槽 + 锐利高饱和外唇 + 清晰透出石板 + 倒计时推进环）──
   if (type < 0.5) {
-    float lipW = clamp(2.4 * fw, 0.020, 0.068);
+    float lipW = clamp(1.7 * fw, 0.014, 0.038);
     float lip = smoothstep(1.0 - lipW, 1.0 - lipW * 0.35, r) * smoothstep(1.0, 1.0 - fw * 0.6, r);
-    float darkInset = smoothstep(1.0 - lipW * 2.6, 1.0 - lipW * 1.05, r) * (1.0 - lip);
-    float innerGlow = exp(-max(0.0, 1.0 - lipW - r) * 14.0) * (0.45 + 0.55 * texA.r);
+    float darkInset = smoothstep(1.0 - lipW * 2.8, 1.0 - lipW * 1.02, r) * (1.0 - lip);
+    float innerGlow = exp(-max(0.0, 1.0 - lipW - r) * 16.0) * (0.42 + 0.58 * texA.r);
     float pRad = clamp(prog, 0.0, 0.985) * (1.0 - lipW * 0.8);
     float hasProg = smoothstep(0.02, 0.08, prog);
     float filled = smoothstep(pRad + 0.018, pRad - 0.014, r) * hasProg;
-    float progLine = (1.0 - smoothstep(0.005, 0.016 + fw, abs(r - pRad))) * hasProg;
+    float progLine = (1.0 - smoothstep(0.004, 0.013 + fw, abs(r - pRad))) * hasProg;
     float urgent = smoothstep(0.74, 0.98, prog) * (0.5 + 0.5 * sin(t * 16.0));
-    float runeArc = aaBand(r - 0.78, 0.005) * smoothstep(0.18, 0.62, sin(a * 6.0 - t * 1.1)) * 0.55;
+    float runeArc = aaBand(r - 0.78, 0.005) * smoothstep(0.18, 0.62, sin(a * 6.0 - t * 1.1)) * 0.45;
 
-    // 暗墨压底（压暗石板让边界锐利弹出，中心保持通透可见石板）
-    float shadowA = clamp((darkInset * 0.72 + (0.09 + 0.14 * filled) * (0.55 + 0.45 * cloud)) * alpha, 0.0, 0.78);
+    // 暗墨压底（压暗石板让边界锐利弹出，中心高度通透完整保留石板雕纹）
+    float shadowA = clamp((darkInset * 0.78 + (0.06 + 0.09 * filled) * (0.50 + 0.50 * cloud)) * alpha, 0.0, 0.78);
     vec3 premul = darkInk * shadowA;
-    // 叠加锐利发光丝缕、倒计时推进环与 HDR 警告外缘
-    vec3 glow = richCol * ((0.11 + 0.18 * filled) * wisp + innerGlow * 0.46 + runeArc * 0.45 + sparks * 0.25 * filled);
-    glow += hotCol * (progLine * (0.95 + 0.35 * urgent) + lip * (1.28 + 0.28 * urgent));
-    glow += borderCol * (lip * 0.42);
-    float outA = clamp(shadowA + (lip * 0.92 + progLine * 0.72 + innerGlow * 0.26 + wisp * 0.14) * alpha, 0.0, 0.94);
+    // 克制 HDR 亮度防止 Bloom 漂白，保持浓郁法术色相与锐利边缘
+    vec3 glow = richCol * ((0.08 + 0.13 * filled) * wisp + innerGlow * 0.30 + runeArc * 0.38 + sparks * 0.22 * filled);
+    glow += hotCol * (progLine * (0.78 + 0.22 * urgent) + lip * (0.88 + 0.18 * urgent));
+    glow += borderCol * (lip * 0.20);
+    float outA = clamp(shadowA + (lip * 0.92 + progLine * 0.70 + innerGlow * 0.20 + wisp * 0.10) * alpha, 0.0, 0.94);
     gl_FragColor = vec4(premul + glow * alpha, outA);
     #include <colorspace_fragment>
     return;
@@ -2095,24 +2106,24 @@ void main() {
     float side = (halfArc - abs(a)) * r;
     if (side < 0.0) discard;
     float sideFw = max(0.004, fwidth(side));
-    float sideLip = 1.0 - smoothstep(0.008, 0.022 + sideFw, side);
-    float sideDark = smoothstep(0.075, 0.018, side) * (1.0 - sideLip);
-    float arcW = clamp(2.4 * fw, 0.020, 0.065);
+    float sideLip = 1.0 - smoothstep(0.006, 0.018 + sideFw, side);
+    float sideDark = smoothstep(0.072, 0.016, side) * (1.0 - sideLip);
+    float arcW = clamp(1.7 * fw, 0.014, 0.036);
     float arcLip = smoothstep(1.0 - arcW, 1.0 - arcW * 0.35, r);
-    float arcDark = smoothstep(1.0 - arcW * 2.5, 1.0 - arcW, r) * (1.0 - arcLip);
+    float arcDark = smoothstep(1.0 - arcW * 2.6, 1.0 - arcW, r) * (1.0 - arcLip);
 
     vec3 flowA = texture2D(uSpellTex, vec2(a * 1.4, r * 1.8 - t * 0.95)).rgb;
     vec3 flowB = texture2D(uSpellTex, vec2(a * 2.6 + 0.3, r * 2.4 - t * 1.35)).rgb;
-    float streak = clamp(flowA.g * flowB.r * 2.4, 0.0, 1.0);
+    float streak = clamp(flowA.g * flowB.r * 2.2, 0.0, 1.0);
     float pRad = clamp(prog, 0.0, 0.98) * 0.96;
     float surge = smoothstep(pRad + 0.03, pRad - 0.06, r) * smoothstep(0.02, 0.1, prog);
-    float pWave = (1.0 - smoothstep(0.006, 0.022 + fw, abs(r - pRad))) * smoothstep(0.02, 0.1, prog);
+    float pWave = (1.0 - smoothstep(0.005, 0.018 + fw, abs(r - pRad))) * smoothstep(0.02, 0.1, prog);
 
-    float shadowA = clamp((0.18 + 0.18 * surge + (sideDark + arcDark) * 0.58) * alpha, 0.0, 0.80);
+    float shadowA = clamp((0.18 + 0.16 * surge + (sideDark + arcDark) * 0.64) * alpha, 0.0, 0.80);
     vec3 premul = darkInk * shadowA;
-    vec3 glow = richCol * (0.14 * flowA.r + streak * (0.48 + 0.45 * surge) + exp(-side * 18.0) * 0.32);
-    glow += hotCol * (sideLip * 1.15 + arcLip * 1.25 + pWave * 1.15);
-    float outA = clamp(shadowA + (sideLip * 0.88 + arcLip * 0.90 + pWave * 0.65 + streak * 0.22) * alpha, 0.0, 0.93);
+    vec3 glow = richCol * (0.14 * flowA.r + streak * (0.40 + 0.36 * surge) + exp(-side * 18.0) * 0.24);
+    glow += hotCol * (sideLip * 0.82 + arcLip * 0.88 + pWave * 0.84);
+    float outA = clamp(shadowA + (sideLip * 0.88 + arcLip * 0.90 + pWave * 0.62 + streak * 0.20) * alpha, 0.0, 0.93);
     gl_FragColor = vec4(premul + glow * alpha, outA);
     #include <colorspace_fragment>
     return;
@@ -2165,25 +2176,25 @@ void main() {
     return;
   }
 
-  // ── Type 5: 分摊圈 / 承伤圈（bjoc DC() 风格：外环 + 顺时针倒计时能量带 + 八向法阵辐条 + 清晰透出石板）──
+  // ── Type 5: 分摊圈 / 承伤圈（bjoc DC() 风格：暗墨衬边外环 + 纤细顺时针倒计时能量带 + 锐利八向光耀辐条 + 清晰透出石板）──
   if (type < 5.5) {
-    float lipW = clamp(2.4 * fw, 0.022, 0.062);
-    float rim = (1.0 - smoothstep(lipW, lipW + fw * 1.6, 1.0 - r)) * step(r, 1.0);
-    float darkFrame = smoothstep(1.0 - lipW * 2.8, 1.0 - lipW * 1.05, r) * (1.0 - rim);
-    // 顺时针充能/倒计时能量带（r ~ 0.84）
-    float band = 1.0 - smoothstep(0.038, 0.038 + fw * 1.5, abs(r - 0.84));
-    float arcFill = prog > 0.02 ? mix(0.24, 1.0, step(around, clamp(prog, 0.04, 1.0))) : 0.85;
+    float lipW = clamp(1.7 * fw, 0.014, 0.036);
+    float rim = (1.0 - smoothstep(lipW, lipW + fw * 1.4, 1.0 - r)) * step(r, 1.0);
+    float darkFrame = smoothstep(1.0 - lipW * 3.1, 1.0 - lipW * 1.02, r) * (1.0 - rim);
+    // 顺时针充能/倒计时能量带（r ~ 0.885，更纤细精致且绝不触发过曝白环）
+    float band = 1.0 - smoothstep(0.022, 0.022 + fw * 1.3, abs(r - 0.885));
+    float arcFill = prog > 0.02 ? mix(0.20, 1.0, step(around, clamp(prog, 0.04, 1.0))) : 0.82;
     band *= arcFill;
-    // 8 向旋转光耀辐条 + 刻度齿（纤细通透，突出外环与倒计时带）
-    float spokes = pow(max(0.0, cos(a * 4.0 + t * 0.55)), 48.0) * smoothstep(0.18, 0.36, r) * smoothstep(0.75, 0.60, r);
-    float ticks = step(0.58, fract(around * 16.0 - t * 0.06)) * (1.0 - smoothstep(0.018, 0.018 + fw, abs(r - 0.72)));
+    // 8 向纤细光耀辐条 + 刻度齿（不遮挡地板砖缝）
+    float spokes = pow(max(0.0, cos(a * 4.0 + t * 0.52)), 76.0) * smoothstep(0.24, 0.44, r) * smoothstep(0.80, 0.66, r);
+    float ticks = step(0.62, fract(around * 16.0 - t * 0.06)) * (1.0 - smoothstep(0.012, 0.012 + fw, abs(r - 0.78)));
     float urgent = smoothstep(0.72, 0.98, prog) * (0.5 + 0.5 * sin(t * 14.0));
 
-    float shadowA = clamp((darkFrame * 0.62 + (0.06 + 0.08 * cloud) * smoothstep(1.0, 0.28, r)) * alpha, 0.0, 0.62);
+    float shadowA = clamp((darkFrame * 0.78 + (0.04 + 0.055 * cloud) * smoothstep(1.0, 0.32, r)) * alpha, 0.0, 0.66);
     vec3 premul = darkInk * shadowA;
-    vec3 glow = richCol * (wisp * 0.28 + band * 0.64 + ticks * 0.48 + exp(-max(0.0, 1.0 - r) * 10.0) * 0.28);
-    glow += hotCol * (rim * (1.32 + 0.30 * urgent) + spokes * 0.58 + band * 0.26);
-    float outA = clamp(shadowA + (rim * 0.90 + band * 0.56 + spokes * 0.32 + ticks * 0.26) * alpha, 0.0, 0.90);
+    vec3 glow = richCol * (wisp * 0.16 + band * 0.52 + ticks * 0.38 + exp(-max(0.0, 1.0 - r) * 14.0) * 0.18);
+    glow += hotCol * (rim * (0.90 + 0.20 * urgent) + spokes * 0.42 + band * 0.14);
+    float outA = clamp(shadowA + (rim * 0.92 + band * 0.50 + spokes * 0.26 + ticks * 0.20) * alpha, 0.0, 0.90);
     gl_FragColor = vec4(premul + glow * alpha, outA);
     #include <colorspace_fragment>
     return;
@@ -2561,6 +2572,510 @@ export function createEnergyRibbonBeamMaterial(timeUniform) {
 
         float outA = clamp(darkA + (threadA * 0.52 + threadB * 0.44 + spine * 0.48) * endFade, 0.0, 0.92);
         gl_FragColor = vec4(premul + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+// ── 全场景统一材质管线：小怪/英雄 PBR 分离与轮廓光 + 魔兽脚下光环/目标圈 + 召唤物/晶簇/幽影/传送门着色器 ──
+
+/**
+ * 为全站所有小怪、分身、英雄单位注入 PBR 材质微分离与轮廓光：
+ * 1) 按贴图色相自动区分「金属护甲/金饰（高金属低粗糙反 IBL 高光）」与「暗哑布甲/甲壳/皮肤（高粗糙压实暗部）」；
+ * 2) 轻微提升局部明暗对比，消除 GLB 基础材质统一发平的“塑料人偶感”；
+ * 3) 注入定向菲涅尔侧逆轮廓光（小怪带冷紫/主题色轮廓，英雄带清爽暖金/天青边缘），与石板地板强分离。
+ */
+export function applyUnitPbrShader(material, { rimColor = 0x9ecaff, rimStrength = 0.42, isAdd = false } = {}) {
+  if (!material || material.userData?.__unitPbrInjected) return material;
+  material.userData = { ...(material.userData || {}), __unitPbrInjected: true };
+  const prevCompile = material.onBeforeCompile;
+  const prevKey = typeof material.customProgramCacheKey === 'function' ? material.customProgramCacheKey() : '';
+  const rimVec = new THREE.Color(rimColor);
+  material.customProgramCacheKey = () => `${prevKey}:unit-pbr-v1:${isAdd ? 1 : 0}`;
+  material.onBeforeCompile = (shader, renderer) => {
+    if (typeof prevCompile === 'function') prevCompile.call(material, shader, renderer);
+    shader.uniforms.uUnitRimCol = { value: rimVec };
+    shader.uniforms.uUnitRimPow = { value: rimStrength };
+    shader.fragmentShader =
+      'uniform vec3 uUnitRimCol; uniform float uUnitRimPow;\n' +
+      shader.fragmentShader
+        .replace(
+          '#include <color_fragment>',
+          `#include <color_fragment>
+          float unitMetalHint = 0.0;
+          #ifdef USE_MAP
+            float uLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
+            float uWarm = smoothstep(0.04, 0.24, diffuseColor.r - diffuseColor.b) * smoothstep(0.18, 0.55, diffuseColor.r);
+            float uSteel = smoothstep(0.24, 0.62, uLuma) * (1.0 - smoothstep(0.08, 0.28, abs(diffuseColor.r - diffuseColor.b)));
+            unitMetalHint = clamp(max(uWarm, uSteel * 0.72), 0.0, 1.0);
+            // 轻微压实暗部并保留甲片高光层次，告别灰蒙塑料感
+            diffuseColor.rgb = pow(max(diffuseColor.rgb, vec3(0.0001)), vec3(1.06)) * mix(1.02, 1.10, unitMetalHint);
+          #endif`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+          #ifdef USE_MAP
+            roughnessFactor = clamp(mix(max(roughnessFactor, 0.70), min(roughnessFactor, 0.34), unitMetalHint), 0.24, 0.90);
+          #endif`
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+          #ifdef USE_MAP
+            metalnessFactor = clamp(mix(0.06, 0.66, unitMetalHint), 0.04, 0.72);
+          #endif`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+          vec3 uV = normalize(vViewPosition);
+          vec3 uN = normalize(normal);
+          float uRim = pow(1.0 - clamp(abs(dot(uN, uV)), 0.0, 1.0), 2.8);
+          float uTop = smoothstep(-0.25, 0.85, uN.y);
+          totalEmissiveRadiance += uUnitRimCol * (uRim * uUnitRimPow * (0.45 + 0.55 * uTop));`
+        );
+  };
+  material.needsUpdate = true;
+  return material;
+}
+
+/**
+ * 魔兽脚下柔和发光定位环（Premultiplied Alpha：暗墨细描边 + 抗锯齿发光芯 + 轻微呼吸流光）。
+ * 暴露 .color 与 .opacity 代理属性，兼容所有既有的 ring.material.color.setHex(...) 调用。
+ */
+export function createSoftUnitRingMaterial(colorHex = 0x4cc9ff, timeUniform = null, { opacity = 0.78, innerR = 0.72, outerR = 0.92 } = {}) {
+  const col = new THREE.Color(colorHex);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uTime: timeUniform || { value: 0 },
+      uAlpha: { value: opacity },
+      uInner: { value: innerR },
+      uOuter: { value: outerR },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    vertexShader: 'varying vec2 v; void main(){ v = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      varying vec2 v;
+      uniform vec3 uColor;
+      uniform float uTime, uAlpha, uInner, uOuter;
+      void main() {
+        float r = length(v);
+        if (r > 1.0 || uAlpha < 0.01) discard;
+        float a = atan(v.y, v.x);
+        float fw = max(0.008, fwidth(r));
+        float mid = (uInner + uOuter) * 0.5;
+        float halfW = max(0.02, (uOuter - uInner) * 0.5);
+        float d = abs(r - mid);
+        // 暗墨包边（在亮石与暗石上均利落清晰）+ 抗锯齿发光带
+        float darkEdge = (1.0 - smoothstep(halfW * 1.15, halfW * 2.25 + fw, d));
+        float coreBand = 1.0 - smoothstep(halfW * 0.45, halfW + fw * 1.2, d);
+        float shimmer = 0.84 + 0.16 * sin(a * 4.0 - uTime * 2.2);
+        float innerMist = smoothstep(uInner, uInner * 0.42, r) * 0.08;
+
+        vec3 darkInk = mix(vec3(0.015, 0.012, 0.028), uColor * 0.12, 0.35);
+        vec3 hot = mix(uColor * 1.28, vec3(1.0, 0.98, 0.94), 0.36);
+
+        float shadowA = clamp((darkEdge * 0.65 + innerMist) * uAlpha, 0.0, 0.72);
+        vec3 premul = darkInk * shadowA;
+        vec3 glow = (uColor * (coreBand * 0.65 + innerMist * 0.5) + hot * (coreBand * 0.72 * shimmer)) * uAlpha;
+        float outA = clamp(shadowA + coreBand * 0.78 * uAlpha, 0.0, 0.92);
+        gl_FragColor = vec4(premul + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.color = col;
+  Object.defineProperty(mat, 'opacity', {
+    get() { return mat.uniforms.uAlpha.value; },
+    set(v) { mat.uniforms.uAlpha.value = v; },
+    configurable: true,
+  });
+  return mat;
+}
+
+/**
+ * 魔兽经典首领目标锁定圈着色器（通透露石板 + 暗墨双槽锐利红环 + 四向刻痕 + 内圈慢旋虚弧 + 正前指向三角）。
+ */
+export function createWoWTargetRingMaterial(colorHex = 0xff4636, timeUniform = null) {
+  const col = new THREE.Color(colorHex);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uTime: timeUniform || { value: 0 },
+      uShowFacing: { value: 1.0 },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+    vertexShader: 'varying vec2 v; void main(){ v = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      varying vec2 v;
+      uniform vec3 uColor;
+      uniform float uTime, uShowFacing;
+      void main() {
+        // 平面半径映射到 1.50（主圈落在 r = 0.68，预留空间绘制正前箭头与左右刻痕）
+        vec2 p = v * 1.50;
+        float r = length(p);
+        if (r > 1.48) discard;
+        float a = atan(p.x, p.y); // p.y 对应 +Z（经 rotateX(-PI/2) 后需用 -v.y 指向 +Z）
+        float fw = max(0.008, fwidth(r));
+
+        // 1) 主目标细环（r = 0.98）+ 暗墨描边槽
+        float ringD = abs(r - 0.98);
+        float ringDark = 1.0 - smoothstep(0.036, 0.078 + fw, ringD);
+        float ringCore = 1.0 - smoothstep(0.012, 0.030 + fw, ringD);
+        // 2) 内侧柔和旋转刻度细弧（r = 0.84）
+        float innerArc = (1.0 - smoothstep(0.006, 0.014 + fw, abs(r - 0.84))) * smoothstep(0.15, 0.55, sin(a * 4.0 + uTime * 0.9)) * 0.48;
+        // 3) 左右与后方三向魔兽定位刻痕
+        float sideNotch = (1.0 - smoothstep(0.022, 0.042 + fw, abs(p.y))) * smoothstep(0.96, 1.02, abs(p.x)) * smoothstep(1.18, 1.12, abs(p.x));
+        // 4) 正前方指向箭头（uv.y = 0 -> 局部 +Z，因此 p.y < 0 为 +Z 正前方）
+        float fz = -p.y;
+        float tri = step(0.99, fz) * step(fz, 1.38) * (1.0 - smoothstep(0.0, 0.030 + fw, abs(p.x) - (1.38 - fz) * 0.66));
+        float triEdge = tri * smoothstep(0.99, 1.08, fz) * uShowFacing;
+        float triDark = step(0.95, fz) * step(fz, 1.42) * (1.0 - smoothstep(0.0, 0.068 + fw, abs(p.x) - (1.42 - fz) * 0.70)) * uShowFacing;
+
+        float innerTint = smoothstep(0.96, 0.52, r) * 0.04;
+        vec3 darkInk = mix(vec3(0.02, 0.006, 0.008), uColor * 0.10, 0.3);
+        vec3 hotCol = mix(uColor * 1.14, vec3(1.0, 0.92, 0.86), 0.22);
+
+        float shadowA = clamp(ringDark * 0.78 + triDark * 0.66 + sideNotch * 0.48 + innerTint, 0.0, 0.82);
+        vec3 premul = darkInk * shadowA;
+        vec3 glow = uColor * (ringCore * 0.62 + innerArc * 0.45 + sideNotch * 0.65 + triEdge * 0.64 + innerTint * 0.45);
+        glow += hotCol * (ringCore * 0.42 + triEdge * 0.42);
+        float outA = clamp(shadowA + ringCore * 0.86 + triEdge * 0.82 + sideNotch * 0.65 + innerArc * 0.32, 0.0, 0.94);
+        if (outA < 0.01) discard;
+        gl_FragColor = vec4(premul + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.color = col;
+  return mat;
+}
+
+/**
+ * 魔兽真实虚空/奥术幽影分身着色器（深邃暗墨内核 + 高亮菲涅尔轮廓 + 向上漂浮的能量烟缕，彻底告别半透明果冻塑料）。
+ */
+export function createSpectralGhostMaterial(colorHex = 0xa855f7, timeUniform = null) {
+  const col = new THREE.Color(colorHex);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uTime: timeUniform || { value: 0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: `
+      varying vec3 vN, vV, vWorld;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        vec4 mv = viewMatrix * wp;
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vN, vV, vWorld;
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.15);
+        vec3 n1 = texture2D(uSpellTex, vec2(vWorld.x * 0.25 + vWorld.z * 0.25, vWorld.y * 0.34 - uTime * 0.42)).rgb;
+        vec3 n2 = texture2D(uSpellTex, vec2(vWorld.z * 0.42 - uTime * 0.12, vWorld.y * 0.52 - uTime * 0.65)).rgb;
+        float wisp = clamp(n1.r * n2.g * 2.1 + n1.g * 0.32, 0.0, 1.0);
+        float baseFade = smoothstep(0.0, 0.55, vWorld.y);
+
+        float darkA = clamp((0.52 + 0.28 * ndv) * (0.45 + 0.55 * n1.r) * baseFade, 0.0, 0.78);
+        vec3 darkInk = mix(vec3(0.014, 0.006, 0.032), uColor * 0.12, 0.35);
+        vec3 hot = mix(uColor * 1.4, vec3(0.98, 0.92, 1.0), 0.45);
+        vec3 glow = (uColor * (fres * 1.15 + wisp * 0.55) + hot * (pow(fres, 2.2) * 0.92 + wisp * fres * 0.65)) * baseFade;
+        float outA = clamp(darkA + (fres * 0.78 + wisp * 0.26) * baseFade, 0.0, 0.94);
+        gl_FragColor = vec4(darkInk * darkA + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.color = col;
+  return mat;
+}
+
+/**
+ * 魔兽矿物晶簇/泰坦晶核/符文石着色器（深色半透内部矿核 + 发光能量晶脉 + 锐利晶面菲涅尔高光）。
+ */
+export function createCrystalVeinMaterial(colorHex = 0x3ec8ff, timeUniform = null, { emissiveBoost = 1.0 } = {}) {
+  const col = new THREE.Color(colorHex);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uTime: timeUniform || { value: 0 },
+      uBoost: { value: emissiveBoost },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    vertexShader: `
+      varying vec3 vN, vV, vLocal;
+      void main() {
+        vLocal = position;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vN, vV, vLocal;
+      uniform vec3 uColor;
+      uniform float uTime, uBoost;
+      uniform sampler2D uSpellTex;
+      void main() {
+        // 用屏幕空间偏导重构锐利晶体切面法线，呈现真实切割矿石高光
+        vec3 fN = normalize(cross(dFdx(vLocal), dFdy(vLocal)));
+        vec3 n = normalize(mix(normalize(vN), fN, 0.55));
+        vec3 v = normalize(vV);
+        float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.2);
+        vec3 lightDir = normalize(vec3(-0.55, 0.72, 0.42));
+        float spec = pow(max(dot(reflect(-lightDir, n), v), 0.0), 32.0);
+        float diff = max(dot(n, lightDir), 0.0) * 0.55 + 0.35;
+
+        vec3 t1 = texture2D(uSpellTex, vec2(vLocal.x * 0.85 + vLocal.z * 0.85, vLocal.y * 0.75 - uTime * 0.14)).rgb;
+        vec3 t2 = texture2D(uSpellTex, vec2(vLocal.z * 1.3 - uTime * 0.08, vLocal.y * 1.2 + uTime * 0.12)).rgb;
+        float vein = smoothstep(0.32, 0.78, t1.g * 0.65 + t2.g * 0.55);
+        float pulse = 0.82 + 0.18 * sin(uTime * 2.8 + vLocal.y * 2.2);
+
+        vec3 deepCore = uColor * 0.10 + vec3(0.012, 0.016, 0.035);
+        vec3 crystalBody = mix(deepCore, uColor * (0.26 + 0.54 * diff), 0.35 + 0.45 * ndv);
+        vec3 hotEdge = mix(uColor * 1.15, vec3(0.98, 0.99, 1.0), 0.38);
+        vec3 col = crystalBody + uColor * (vein * 0.42 * pulse * uBoost + fres * 0.42 * uBoost) + hotEdge * (pow(fres, 2.6) * 0.38 + spec * 0.58);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.color = col;
+  return mat;
+}
+
+/**
+ * 魔兽流动符文能量环/新月/光圈着色器（Premultiplied Alpha：暗墨能量衬底 + 流动丝缕 + 铭文刻齿 + 边缘羽化）。
+ * 彻底替代全站所有纯色 MeshBasicMaterial TorusGeometry 塑料呼啦圈。
+ */
+export function createRunicAuraRingMaterial(colorHex = 0xc084fc, timeUniform = null, alpha = 0.86) {
+  const col = new THREE.Color(colorHex);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uTime: timeUniform || { value: 0 },
+      uAlpha: { value: alpha },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN, vV;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying vec3 vN, vV;
+      uniform vec3 uColor;
+      uniform float uTime, uAlpha;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+        float soft = pow(ndv, 0.72);
+        vec3 n1 = texture2D(uSpellTex, vec2(vUv.x * 4.0 - uTime * 0.42, vUv.y * 1.5)).rgb;
+        vec3 n2 = texture2D(uSpellTex, vec2(vUv.x * 7.0 + uTime * 0.28, vUv.y * 2.2 - uTime * 0.22)).rgb;
+        float wisp = clamp(n1.r * n2.g * 2.2 + n1.g * 0.35, 0.0, 1.0);
+        float runeTick = smoothstep(0.35, 0.72, sin(vUv.x * 62.831853 - uTime * 2.4)) * 0.35;
+        float coreLine = exp(-pow((vUv.y - 0.5) * 3.8, 2.0));
+
+        vec3 darkInk = mix(vec3(0.015, 0.008, 0.032), uColor * 0.14, 0.35);
+        vec3 hot = mix(uColor * 1.38, vec3(1.0, 0.96, 0.90), 0.48);
+
+        float darkA = clamp(0.42 * soft * uAlpha, 0.0, 0.62);
+        vec3 premul = darkInk * darkA;
+        vec3 glow = (uColor * (wisp * 0.82 + coreLine * 0.48 + runeTick) + hot * (coreLine * wisp * 0.85 + pow(1.0 - ndv, 2.0) * 0.42)) * soft * uAlpha;
+        float outA = clamp(darkA + (wisp * 0.45 + coreLine * 0.42) * soft * uAlpha, 0.0, 0.92);
+        gl_FragColor = vec4(premul + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.color = col;
+  Object.defineProperty(mat, 'opacity', {
+    get() { return mat.uniforms.uAlpha.value; },
+    set(v) { mat.uniforms.uAlpha.value = v; },
+    configurable: true,
+  });
+  return mat;
+}
+
+/**
+ * 魔兽虚空传送门 / 黑洞吸积盘漩涡着色器（Premultiplied Alpha：深渊视界 + 双臂对数螺线电弧 + 羽化外缘）。
+ */
+export function createVoidPortalShaderMaterial(colorHex = 0xa855f7, timeUniform = null) {
+  const col = new THREE.Color(colorHex);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: col },
+      uTime: timeUniform || { value: 0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: 'varying vec2 v; void main(){ v = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `
+      varying vec2 v;
+      uniform vec3 uColor;
+      uniform float uTime;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float r = length(v);
+        if (r > 1.0) discard;
+        float a = atan(v.y, v.x);
+        float turn = a + 3.2 * log(r * 4.5 + 1.0) - uTime * 1.45;
+        vec3 n = texture2D(uSpellTex, vec2(turn / 6.2831853 * 2.0, r * 1.5 - uTime * 0.35)).rgb;
+        float arms = pow(max(0.0, 0.5 + 0.5 * cos(3.0 * turn + (n.r - 0.5) * 2.4)), 2.2);
+        float horizon = smoothstep(0.46, 0.16, r);
+        float photonRim = exp(-abs(r - 0.72) * 14.0) * (0.65 + 0.55 * n.g);
+        float outerFade = 1.0 - smoothstep(0.76, 1.0, r);
+
+        float shadowA = clamp((horizon * 0.94 + (1.0 - horizon) * 0.55) * outerFade, 0.0, 0.94);
+        vec3 premul = vec3(0.008, 0.003, 0.018) * shadowA;
+        vec3 hot = mix(uColor * 1.45, vec3(0.95, 0.92, 1.0), 0.45);
+        vec3 glow = (uColor * (arms * (0.55 + 0.65 * n.g) * (1.0 - horizon * 0.75) + photonRim * 0.75) + hot * (photonRim * 0.85 + n.b * arms * 0.55)) * outerFade;
+        float outA = clamp(shadowA + (photonRim * 0.68 + arms * 0.32) * outerFade, 0.0, 0.96);
+        gl_FragColor = vec4(premul + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+  mat.color = col;
+  return mat;
+}
+
+/**
+ * 2909「至暗之眸」专属眼球着色器（深渊竖瞳 + 脉动紫绯虹膜裂纹 + 外层虚空日冕）。
+ */
+export function createEyeOfMidnightMaterial(timeUniform = null) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: timeUniform || { value: 0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    vertexShader: `
+      varying vec3 vN, vV, vLocal;
+      void main() {
+        vLocal = normalize(position);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vN, vV, vLocal;
+      uniform float uTime;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float ndv = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.1);
+        // 正面（+Z）生成竖裂虚空瞳孔与脉动辐射状虹膜
+        vec2 irisUv = vLocal.xy;
+        float ir = length(irisUv);
+        float ia = atan(irisUv.y, irisUv.x);
+        vec3 n = texture2D(uSpellTex, vec2(ia / 6.2831853 * 3.0 + uTime * 0.08, ir * 2.0 - uTime * 0.25)).rgb;
+        float slit = smoothstep(0.11, 0.04, abs(irisUv.x) * (1.0 + 1.8 * abs(irisUv.y))) * smoothstep(0.55, 0.15, abs(irisUv.y)) * step(0.0, vLocal.z);
+        float irisRing = smoothstep(0.68, 0.26, ir) * step(0.0, vLocal.z) * (1.0 - slit);
+        float corona = exp(-abs(ir - 0.56) * 14.0) * step(0.0, vLocal.z);
+
+        vec3 sclera = mix(vec3(0.05, 0.015, 0.12), vec3(0.24, 0.06, 0.42), n.r * 0.65);
+        vec3 irisCol = mix(vec3(0.68, 0.16, 0.96), vec3(1.0, 0.42, 0.78), n.g * 0.75 + 0.25 * sin(uTime * 3.2));
+        vec3 col = mix(sclera, irisCol * 1.25, irisRing * (0.55 + 0.45 * n.g));
+        col = mix(col, vec3(0.01, 0.002, 0.02), slit * 0.95);
+        col += vec3(0.95, 0.58, 1.0) * (corona * 0.75 + fres * 1.05);
+        gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/**
+ * 12.1 乌拉泰克「毒液之心」有机腐化搏动心脏着色器（暗红生物甲壳 + 跃动猩红毒脉 + 潮湿高光，取代线框八面体）。
+ */
+export function createVenomHeartMaterial(timeUniform = null) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: timeUniform || { value: 0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    vertexShader: `
+      varying vec3 vN, vV, vLocal;
+      uniform float uTime;
+      void main() {
+        float beat = 1.0 + 0.055 * pow(max(0.0, sin(uTime * 3.4)), 4.0);
+        vec3 p = position * beat;
+        vLocal = position;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      varying vec3 vN, vV, vLocal;
+      uniform float uTime;
+      uniform sampler2D uSpellTex;
+      void main() {
+        vec3 n = normalize(vN);
+        vec3 v = normalize(vV);
+        float ndv = clamp(abs(dot(n, v)), 0.0, 1.0);
+        float fres = pow(1.0 - ndv, 2.2);
+        vec3 lightDir = normalize(vec3(-0.5, 0.75, 0.45));
+        float spec = pow(max(dot(reflect(-lightDir, n), v), 0.0), 28.0);
+        vec3 t1 = texture2D(uSpellTex, vec2(atan(vLocal.z, vLocal.x) * 0.45, vLocal.y * 0.32 - uTime * 0.16)).rgb;
+        vec3 t2 = texture2D(uSpellTex, vec2(vLocal.x * 0.45 + uTime * 0.08, vLocal.y * 0.42)).rgb;
+        float vein = smoothstep(0.36, 0.76, t1.g * 0.65 + t2.g * 0.55);
+        float beat = 0.65 + 0.55 * pow(max(0.0, sin(uTime * 3.4)), 3.0);
+
+        vec3 flesh = mix(vec3(0.16, 0.02, 0.05), vec3(0.46, 0.06, 0.12), t1.r * 0.7 + max(dot(n, lightDir), 0.0) * 0.4);
+        vec3 pulseCol = mix(vec3(1.15, 0.18, 0.28), vec3(0.75, 1.05, 0.25), smoothstep(0.62, 0.92, t2.g) * 0.55);
+        vec3 col = flesh + pulseCol * (vein * 0.95 * beat) + vec3(1.0, 0.42, 0.52) * (fres * 0.72 + spec * 0.55);
+        gl_FragColor = vec4(col, 1.0);
         #include <colorspace_fragment>
       }`,
   });
