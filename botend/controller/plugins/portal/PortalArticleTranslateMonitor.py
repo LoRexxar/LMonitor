@@ -18,7 +18,7 @@ from botend.controller.BaseScan import BaseScan
 from botend.models import WowArticle
 from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 from botend.services.article_image_service import upload_article_images_in_blocks
-from botend.services.article_translation_service import _title_needs_retranslation, build_translation_service
+from botend.services.article_translation_service import _rich_translation_gaps, _title_needs_retranslation, build_translation_service
 from utils.log import logger
 
 
@@ -106,14 +106,32 @@ class PortalArticleTranslateMonitor(BaseScan):
                         reference_text=article.content or article.description or "",
                         reference_title=article.title or "",
                     )
+                    changed_source = False
                     if blocks and article.source == "wowhead":
-                        check_blocks(blocks, loads_blocks(article.content_blocks), fetching=True)
+                        old_blocks = loads_blocks(article.content_blocks)
+                        changed_source = blocks != old_blocks
+                        try:
+                            check_blocks(blocks, old_blocks, fetching=True)
+                            if changed_source and (article.content_cn or article.content_blocks_cn):
+                                if not self._translate(article, replacement=blocks):
+                                    raise ValueError("新译文未完成或原文已变化")
+                                fetched_count += 1
+                                translated_count += 1
+                                continue
+                        except Exception as exc:
+                            logger.warning(f"[PortalArticleTranslateMonitor] 补抓保留原值 #{article.pk}: {exc}")
+                            blocks = []
                     content = blocks_to_plain_text(blocks)
                     if not content:
                         # _fetch_content_blocks already tries structured and
                         # plaintext extraction on the same response. Repeating
                         # it cannot turn rejected content into a trusted body.
-                        WowArticle.objects.filter(pk=article.pk, url=article.url).update(
+                        pending = WowArticle.objects.filter(pk=article.pk, url=article.url)
+                        if article.source == "wowhead":
+                            pending = pending.filter(content=article.content, content_blocks=article.content_blocks,
+                                                     content_cn=article.content_cn, content_blocks_cn=article.content_blocks_cn,
+                                                     content_fetch_retry_at=article.content_fetch_retry_at)
+                        pending.update(
                             content_fetch_retry_at=timezone.now() + timedelta(hours=1),
                         )
                         continue
@@ -121,12 +139,7 @@ class PortalArticleTranslateMonitor(BaseScan):
                         article.content = content
                         article.content_fetch_retry_at = None
                         update_fields = ["content", "content_fetch_retry_at"]
-                        if article.source == "wowhead" and blocks != loads_blocks(article.content_blocks):
-                            # 单次保存正文与原文块，不能让旧译文继续对应变化后的原文。
-                            article.content_blocks = dumps_blocks(blocks)
-                            article.content_cn = article.content_blocks_cn = ""
-                            update_fields.extend(["content_blocks", "content_cn", "content_blocks_cn"])
-                        elif blocks and not (article.content_blocks or "").strip():
+                        if changed_source or not (article.content_blocks or "").strip():
                             article.content_blocks = dumps_blocks(blocks)
                             update_fields.append("content_blocks")
                         article.save(update_fields=update_fields)
@@ -205,19 +218,27 @@ class PortalArticleTranslateMonitor(BaseScan):
         fixed = diagnostics.get('reused', 0) + diagnostics.get('translated', 0) if changed else 0
         return changed, gaps > fixed
 
-    def _translate(self, article, *, repair_diagnostics=None):
+    def _translate(self, article, *, repair_diagnostics=None, replacement=None):
         translate = self.translation_service.translate_article_fields
-        if repair_diagnostics is None and article.source != 'blizzard_tracker':
+        if replacement is None and repair_diagnostics is None and article.source != 'blizzard_tracker':
             return translate(article, logger_prefix='PortalArticleTranslateMonitor')
 
         translated = ('title_cn', 'content_cn', 'content_blocks_cn')
         fields = ('source', 'url', 'category', 'is_active', 'blizzard_topic_id', 'title',
                   'description', 'content', 'content_blocks', *translated)
+        if replacement is not None:
+            fields += ('content_fetch_retry_at',)
+            translated += ('content', 'content_blocks', 'content_fetch_retry_at')
         before = {f: getattr(article, f) for f in fields}
         # The service saves title and body separately. Buffer both while the
         # engine runs, retaining the model's forum context for the glossary.
         draft = copy(article)
         draft.save = lambda **kwargs: None
+        if replacement is not None:
+            draft.content = blocks_to_plain_text(replacement)
+            draft.content_blocks = dumps_blocks(replacement)
+            draft.content_fetch_retry_at = None
+            draft.content_cn = draft.content_blocks_cn = ""
         if repair_diagnostics is not None:
             blocks = self.translation_service.repair_missing_blocks(draft, diagnostics=repair_diagnostics)
             if blocks:
@@ -238,6 +259,16 @@ class PortalArticleTranslateMonitor(BaseScan):
                 return False
         elif not translate(draft, logger_prefix='PortalArticleTranslateMonitor'):
             return False
+        if replacement is not None:
+            localized = loads_blocks(draft.content_blocks_cn)
+            localized_text = blocks_to_plain_text(localized).strip()
+            if (not (draft.content_cn or "").strip() or len(localized) != len(replacement)
+                    or not localized_text or localized_text == draft.content.strip()
+                    or any(_rich_translation_gaps(replacement, localized))
+                    or any(dst.get("type") != src.get("type") or dst.get("original_html") != src.get("html")
+                           for src, dst in zip(replacement, localized))):
+                return False
+            check_blocks(localized, replacement)
         changes = {f: getattr(draft, f) for f in translated if getattr(draft, f) != before[f]}
         if not changes:
             return False

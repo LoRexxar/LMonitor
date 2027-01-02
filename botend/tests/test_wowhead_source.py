@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 from bs4 import BeautifulSoup
 from django.core.management.base import CommandError
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, TestCase
+from botend.models import WowArticle
 
 from botend.controller.plugins.portal.PortalArticleTranslateMonitor import PortalArticleTranslateMonitor
 from botend.controller.plugins.wow.wowheadMonitor import wowheadMonitor
@@ -240,7 +241,8 @@ class WowheadSourceTests(SimpleTestCase):
             blocks = [{"type": "html", "html": INTRO + RICH}]
             prior = blocks if same else [{"type": "html", "html": INTRO}]
             item = Mock(content="", content_blocks=json.dumps(prior), source="wowhead",
-                        content_cn="原译", content_blocks_cn="原译块", title="Title", url=URL)
+                        content_cn="原译" if same else "", content_blocks_cn="原译块" if same else "",
+                        title="Title", url=URL)
             with patch.object(monitor, "_select_pending_articles", return_value=[item]), \
                     patch.object(monitor, "_fetch_content_blocks", return_value=blocks), \
                     patch.object(monitor, "_repair_recent", return_value=0), \
@@ -269,3 +271,75 @@ class WowheadSourceTests(SimpleTestCase):
         for token in ("Sword", "inv_sword.jpg", "/forever/guide=123/example", "72.jpg"):
             self.assertIn(token, before[0]["html"])
         self.assertEqual(after, before)
+
+
+class WowheadSupplementTests(TestCase):
+    def setUp(self):
+        self.old = json.dumps([{"type": "html", "html": INTRO}])
+        self.new = [{"type": "html", "html": INTRO + RICH}]
+        self.item = WowArticle.objects.create(source="wowhead", url=URL, title="Seasonal rewards",
+            content="", content_blocks=self.old, content_cn="原译", content_blocks_cn="原译块")
+        self.monitor = PortalArticleTranslateMonitor(None, None)
+
+    def scan(self, translate):
+        with patch.object(self.monitor, "_select_pending_articles", return_value=[self.item]), \
+                patch.object(self.monitor, "_fetch_content_blocks", return_value=self.new), \
+                patch.object(self.monitor, "_repair_recent", return_value=0), patch("time.sleep"), \
+                patch.object(self.monitor.translation_service, "translate_article_fields", side_effect=translate):
+            self.monitor.scan(URL)
+        self.item.refresh_from_db()
+
+    def successful(self, draft, **kwargs):
+        draft.content_cn = "新译"
+        draft.content_blocks_cn = json.dumps([{"type": "html", "html": "新译" + RICH,
+                                              "original_html": self.new[0]["html"]}])
+        draft.save(update_fields=["content_cn", "content_blocks_cn"])
+        return True
+
+    def test_success(self):
+        self.scan(self.successful)
+        self.assertEqual(json.loads(self.item.content_blocks), self.new)
+        self.assertIn("Bonus", self.item.content)
+        self.assertEqual(self.item.content_cn, "新译")
+        self.assertIn("<table>", self.item.content_blocks_cn)
+        self.assertIsNone(self.item.content_fetch_retry_at)
+
+    def test_rejected_keeps_old_pair_and_cools_down(self):
+        def broken(draft, **kwargs):
+            draft.content_cn = "新译"
+            draft.content_blocks_cn = json.dumps([{"type": "html", "html": "缺表", "original_html": self.new[0]["html"]}])
+            return True
+
+        for action in (lambda *a, **kw: False, RuntimeError("不可用"), broken):
+            self.item.content_fetch_retry_at = None
+            self.item.save(update_fields=["content_fetch_retry_at"])
+            self.scan(action)
+            self.assertEqual((self.item.content, self.item.content_blocks, self.item.content_cn,
+                              self.item.content_blocks_cn), ("", self.old, "原译", "原译块"))
+            self.assertIsNotNone(self.item.content_fetch_retry_at)
+
+    def test_concurrent_edit(self):
+        def changed(draft, **kwargs):
+            WowArticle.objects.filter(pk=draft.pk).update(content_cn="编辑校正")
+            return self.successful(draft)
+        self.scan(changed)
+        self.assertEqual((self.item.content, self.item.content_cn), ("", "编辑校正"))
+        self.assertIsNone(self.item.content_fetch_retry_at)
+
+    def test_only_one_saved_translation_field(self):
+        for plain, rich in (("原译", ""), ("", "原译块")):
+            self.item.content_cn, self.item.content_blocks_cn = plain, rich
+            self.item.content_fetch_retry_at = None
+            self.item.save(update_fields=["content_cn", "content_blocks_cn", "content_fetch_retry_at"])
+            self.scan(lambda *a, **kw: False)
+            self.assertEqual((self.item.content, self.item.content_blocks, self.item.content_cn,
+                              self.item.content_blocks_cn), ("", self.old, plain, rich))
+            self.assertIsNotNone(self.item.content_fetch_retry_at)
+
+    def test_old_block_gate(self):
+        self.new = [{"type": "html", "html": INTRO}]
+        self.item.content_blocks = json.dumps([{"type": "html", "html": INTRO + RICH}])
+        self.item.save(update_fields=["content_blocks"])
+        self.scan(self.successful)
+        self.assertIsNotNone(self.item.content_fetch_retry_at)
+        self.assertEqual(self.item.content_cn, "原译")
