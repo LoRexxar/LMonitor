@@ -10,7 +10,10 @@ import {
   createHdrBloomComposer,
   createAdaptiveQuality,
   attachHeroWeapons,
-} from './ptr/visual-fx.js?v=5';
+  createStoneMicroGrainTexture,
+  applyRealisticArenaFloorShader,
+  upgradeSharedZoneDecalShader,
+} from './ptr/visual-fx.js?v=6';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -413,19 +416,21 @@ export function scanVoxelScene(engine, baseChildren = null) {
     }
   }
 
+  const zoneMeshes = [];
   for (const ch of children) {
     if (ch.isMesh && ch.material?.isShaderMaterial) {
       ch.material.polygonOffset = true;
       ch.material.polygonOffsetFactor = -3;
       ch.material.polygonOffsetUnits = -3;
       ch.renderOrder = 4;
+      zoneMeshes.push(ch);
     }
   }
 
   // 两版录像均在团员的投射物之后接辉光精灵，另一批方块是机制判定提示。
   const shots = children.find((mesh, i) => mesh.isInstancedMesh && mesh.geometry?.type === 'BoxGeometry' &&
     mesh.instanceMatrix.count === (legacy41 ? 1400 : 2900) && children[i + 1]?.isSprite);
-  return { voxelArena, npcEntries, raiderEntries, ghostLines, shots };
+  return { voxelArena, npcEntries, raiderEntries, ghostLines, shots, zoneMeshes };
 }
 
 function heroKeyForSpec(specId, role, idx) {
@@ -647,16 +652,31 @@ export async function attachReal3dSkin(engine, scanned, {
       }
     });
   }
+  const vfxTime = { value: 0 };
+  const stoneGrainTex = createStoneMicroGrainTexture(maxAniso);
+  const floorHazeHex = new THREE.Color(cfg.haze || 0x16222c).multiplyScalar(0.58).getHex();
   const surfaces = new Set();
   arenaRoot.traverse(o => { if (o.isMesh && o.material) surfaces.add(o.material); });
   for (const material of surfaces) {
     const paving = cfg.paving !== undefined && arena.parser.associations.get(material.map)?.textures === cfg.paving;
-    refineSurface(material, cutDepth, paving, reliefEnabled);
+    applyRealisticArenaFloorShader(material, {
+      cutDepth,
+      reliefEnabled,
+      timeUniform: vfxTime,
+      stoneGrainTex,
+      hazeColor: floorHazeHex,
+      accentColor: cfg.rimColor || 0x62d9ff,
+      paving,
+      keySuffix: 'live-pbr3',
+    });
   }
   skinRoot.add(arenaRoot);
 
-  const boundaryOutline = createBoundaryOutline(B.map);
-  skinRoot.add(boundaryOutline);
+  const zoneUpgrades = [];
+  for (const zm of scanned.zoneMeshes || []) {
+    const upg = upgradeSharedZoneDecalShader(zm.material);
+    if (upg) zoneUpgrades.push(upg);
+  }
 
   const abyssFloor = new THREE.Mesh(
     new THREE.CircleGeometry(260, 48).rotateX(-Math.PI / 2),
@@ -665,7 +685,6 @@ export async function attachReal3dSkin(engine, scanned, {
   abyssFloor.position.y = cfg.pool ? -3.8 : -24;
   skinRoot.add(abyssFloor);
 
-  const vfxTime = { value: 0 };
   const bossRimPow = { value: 0.46 };
   const lighting = sceneLighting(scene, skinRoot, renderer, B.key, cfg, vfxTime, !logRoster);
   const bloomComposer = !logRoster ? createHdrBloomComposer(renderer) : null;
@@ -894,6 +913,7 @@ export async function attachReal3dSkin(engine, scanned, {
     skinRoot.visible = enabled;
     lighting.enable(enabled);
     shots?.enable(enabled);
+    for (const u of zoneUpgrades) u.setReal3d(enabled);
     for (const o of scanned.voxelArena) o.visible = !enabled;
     for (const e of scanned.npcEntries) {
       const mk = modelKeyForNpc(e);

@@ -12,7 +12,13 @@ import {
   attachHeroWeapons,
   createBurstAndScorchVfx,
   createBossSignatureVfx,
-} from './visual-fx.js?v=5';
+  createStoneMicroGrainTexture,
+  createSpellNoiseTexture,
+  applyRealisticArenaFloorShader,
+  createWowZoneDecalMaterial,
+  upgradeSharedZoneDecalShader,
+  createSoakBeaconMaterial,
+} from './visual-fx.js?v=6';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -279,6 +285,7 @@ function contactShadows(capacity) {
   };
 }
 
+// 实景 3D 场地边界（真实 WMO 场地已自带完整边缘雕饰，不再叠加生硬的 CAD 多边形线框）。
 function createBoundaryOutline(map) {
   const group = new THREE.Group();
   const addPoly = (pts, color, opacity, y) => {
@@ -290,10 +297,7 @@ function createBoundaryOutline(map) {
     g.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     group.add(new THREE.Line(g, new THREE.LineBasicMaterial({ color, transparent: true, opacity })));
   };
-  addPoly(map.area, 0xdcc48e, 0.22, 0.1);
-  for (const pad of map.pads || []) addPoly(pad, 0xf2c97d, 0.30, 0.11);
-  for (const br of map.bridges || []) addPoly(br, 0x9ec9df, 0.26, 0.1);
-  for (const hole of map.holes || []) addPoly(hole, 0xa882ff, 0.48, 0.12);
+  for (const hole of map.holes || []) addPoly(hole, 0xa882ff, 0.28, 0.12);
   return group;
 }
 
@@ -448,34 +452,26 @@ void main() {
 }
 `;
 
+// 复用 visual-fx.js 共享暴雪 11.1+ Premultiplied Alpha 高精地面法阵升级器
 function upgradeZoneDecalShader(material) {
-  const orig = material?.fragmentShader;
-  if (!orig?.includes('floor(v*110.') || !material.uniforms?.halfArc) return null;
-  return {
-    material,
-    orig,
-    wowFrag: WOW_ZONE_FRAG,
-    setReal3d(on) {
-      const target = on ? WOW_ZONE_FRAG : orig;
-      if (material.fragmentShader !== target) {
-        material.fragmentShader = target;
-        material.needsUpdate = true;
-      }
-    },
-  };
+  return upgradeSharedZoneDecalShader(material);
 }
 
-// 魔兽风格饱和能量光束（使用 NormalBlending + 鲜明法术色，杜绝过曝变死白；uMode=1 时化作轻盈弹道尾迹）。
+// 魔兽风格暗墨核 + 螺旋流光能量光束（Premultiplied Alpha，告别荧光棒死白与过度膨胀；uMode=1 为轻盈预警牵引线）。
 function createWowBeamMaterial(timeUniform) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0x62d9ff) },
       uTime: timeUniform,
-      uMode: { value: 0.0 }, // 0 = 持续能量光束/连线, 1 = 飞行弹道的柔和魔法轨迹
+      uMode: { value: 0.0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
     },
     transparent: true,
     depthWrite: false,
-    blending: THREE.NormalBlending,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
     side: THREE.DoubleSide,
     vertexShader: `
       varying vec2 vUv;
@@ -484,10 +480,9 @@ function createWowBeamMaterial(timeUniform) {
       void main() {
         vUv = uv;
         vec3 p = position;
-        float radiusMul = mix(3.0, 1.45, uMode);
+        float radiusMul = mix(1.18, 0.72, uMode);
         p.y *= radiusMul;
-        // 持续激光加入细微能量脉动，消除僵硬直杆感
-        float pulse = 1.0 + 0.14 * sin(uv.y * 18.0 - uTime * 11.0) * (1.0 - uMode);
+        float pulse = 1.0 + 0.12 * sin(uv.y * 14.0 - uTime * 9.5) * (1.0 - uMode);
         p.x *= pulse;
         p.y *= pulse;
         vec4 mv = modelViewMatrix * vec4(p, 1.0);
@@ -500,22 +495,24 @@ function createWowBeamMaterial(timeUniform) {
       varying vec3 vNormalV, vViewDir;
       uniform vec3 uColor;
       uniform float uTime, uMode;
+      uniform sampler2D uSpellTex;
       void main() {
         float ndv = abs(dot(normalize(vNormalV), normalize(vViewDir)));
-        float core = pow(ndv, 4.2);
-        float sheath = pow(ndv, 0.85);
-        float flow1 = 0.5 + 0.5 * sin(vUv.y * 26.0 - uTime * 10.5 + sin(vUv.x * 12.566 + uTime * 3.4) * 1.3);
-        float flow2 = 0.5 + 0.5 * cos(vUv.y * 42.0 - uTime * 15.0 - vUv.x * 6.283);
-        float plasma = flow1 * 0.62 + flow2 * 0.38;
-        float endFade = smoothstep(0.0, 0.07, vUv.y) * smoothstep(1.0, 0.93, vUv.y);
-        // 保持浓郁法术本色，仅在极细中轴提亮，不再过曝成纯白
-        vec3 outerCol = uColor * (0.62 + 0.58 * plasma);
-        vec3 coreCol = mix(uColor, vec3(1.0, 0.97, 0.90), 0.56);
-        vec3 col = mix(outerCol, coreCol, core * 0.78);
-        float beamAlpha = (sheath * (0.64 + 0.32 * plasma) + core * 0.42) * endFade;
-        float trailAlpha = (sheath * (0.20 + 0.16 * plasma) + core * 0.16) * endFade;
-        float aOut = clamp(mix(beamAlpha, trailAlpha, uMode), 0.0, 0.94);
-        gl_FragColor = vec4(col, aOut);
+        float core = pow(ndv, 5.2);
+        float sheath = pow(ndv, 1.25);
+        vec3 s1 = texture2D(uSpellTex, vec2(vUv.x * 2.0 + uTime * 0.25, vUv.y * 3.2 - uTime * 1.35)).rgb;
+        vec3 s2 = texture2D(uSpellTex, vec2(vUv.x * 3.0 - uTime * 0.35, vUv.y * 5.0 - uTime * 2.1)).rgb;
+        float strand = clamp(s1.g * 0.65 + s2.g * 0.55, 0.0, 1.0);
+        float endFade = smoothstep(0.0, 0.08, vUv.y) * smoothstep(1.0, 0.92, vUv.y);
+        vec3 darkEdge = mix(vec3(0.02, 0.01, 0.04), uColor * 0.22, 0.45);
+        vec3 hotCore = mix(uColor * 1.35, vec3(1.0, 0.97, 0.90), 0.52);
+        float darkA = sheath * (0.48 - 0.22 * uMode) * endFade;
+        vec3 premul = darkEdge * darkA;
+        vec3 beamGlow = (uColor * (sheath * (0.42 + 0.78 * strand)) + hotCore * (core * (0.92 + 0.35 * s2.b))) * endFade;
+        vec3 trailGlow = (uColor * (sheath * (0.26 + 0.45 * strand)) + hotCore * core * 0.48) * endFade;
+        vec3 glow = mix(beamGlow, trailGlow, uMode);
+        float aOut = clamp(darkA + mix((sheath * 0.45 + core * 0.72), (sheath * 0.22 + core * 0.35), uMode) * endFade, 0.0, 0.92);
+        gl_FragColor = vec4(premul + glow, aOut);
         #include <colorspace_fragment>
       }`,
   });
@@ -718,41 +715,98 @@ function createSculptedCrystal(isSplit, glowTex) {
   return root;
 }
 
-// 2902 天降光耀洪流陨石（炽热核心 + 拖尾彗焰）。
-function createSculptedMeteor(glowTex) {
+// 天降光耀/熔岩陨石（熔岩龟裂核心 + 柔和渐变火焰尾流，告别硬边青色锥体）。
+function createSculptedMeteor(glowTex, timeUniform) {
   const root = new THREE.Group();
+  const spellTex = createSpellNoiseTexture();
   const core = new THREE.Mesh(
-    new THREE.SphereGeometry(0.76, 16, 12),
-    new THREE.MeshStandardMaterial({
-      color: 0xffd35c, emissive: 0xff7b20, emissiveIntensity: 1.45, roughness: 0.25, metalness: 0.2,
+    new THREE.SphereGeometry(0.76, 18, 14),
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: timeUniform || { value: 0 }, uSpellTex: { value: spellTex } },
+      vertexShader: `
+        varying vec3 vN, vV, vP;
+        void main() {
+          vP = position;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vV = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying vec3 vN, vV, vP;
+        uniform float uTime;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float ndv = clamp(dot(normalize(vN), normalize(vV)), 0.0, 1.0);
+          vec3 n = texture2D(uSpellTex, vP.xy * 1.1 + vec2(0.0, uTime * 0.35)).rgb;
+          float crack = smoothstep(0.32, 0.76, n.g);
+          vec3 crust = vec3(0.24, 0.06, 0.03);
+          vec3 magma = mix(vec3(1.15, 0.38, 0.06), vec3(1.55, 1.18, 0.45), crack);
+          vec3 col = mix(crust, magma, clamp(crack * 0.85 + pow(1.0 - ndv, 1.8) * 0.85 + 0.25, 0.0, 1.0));
+          gl_FragColor = vec4(col, 1.0);
+          #include <colorspace_fragment>
+        }`,
     })
   );
+  const tailGeo = new THREE.ConeGeometry(0.78, 3.6, 18, 1, true);
+  tailGeo.translate(0, 1.8, 0);
   const tail = new THREE.Mesh(
-    new THREE.ConeGeometry(0.68, 3.4, 14, 1, true),
-    new THREE.MeshBasicMaterial({
-      color: 0x5ceaff, transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+    tailGeo,
+    new THREE.ShaderMaterial({
+      uniforms: { uTime: timeUniform || { value: 0 }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      vertexShader: `
+        varying vec2 vUv;
+        varying vec3 vN, vV;
+        void main() {
+          vUv = uv;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vV = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying vec2 vUv;
+        varying vec3 vN, vV;
+        uniform float uTime;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float soft = pow(abs(dot(normalize(vN), normalize(vV))), 1.35);
+          vec3 n = texture2D(uSpellTex, vec2(vUv.x * 2.5, vUv.y * 1.8 - uTime * 1.9)).rgb;
+          float h = smoothstep(1.0, 0.08, vUv.y) * smoothstep(0.0, 0.14, vUv.y);
+          vec3 col = mix(vec3(1.15, 0.34, 0.06), vec3(1.45, 0.92, 0.35), smoothstep(0.75, 0.12, vUv.y));
+          float aOut = clamp(h * soft * (0.35 + 0.85 * n.g * n.r), 0.0, 0.78);
+          gl_FragColor = vec4(col * aOut, aOut);
+          #include <colorspace_fragment>
+        }`,
     })
   );
-  tail.position.y = 1.85;
   const spr = new THREE.Sprite(new THREE.SpriteMaterial({
-    color: 0xffbe4f, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.65, depthWrite: false,
+    color: 0xff9d3b, map: glowTex, blending: THREE.AdditiveBlending, transparent: true, opacity: 0.52, depthWrite: false,
   }));
-  spr.scale.set(4.8, 4.8, 1);
+  spr.scale.set(4.2, 4.2, 1);
   root.add(core, tail, spr);
   return root;
 }
 
-// 魔兽风格奥术/晶能护盾穹顶（替代 2905 线框半球）。
+// 魔兽风格奥术/圣光/虚空通透护盾穹顶（平滑菲涅尔轮廓 + 细腻能量流波 + 清晰底圈，绝不出现杂乱碎玻璃折线）。
 function createWowShieldMaterial(timeUniform) {
   return new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color(0x62d9ff) },
       uTime: timeUniform,
+      uSpellTex: { value: createSpellNoiseTexture() },
     },
     transparent: true,
     depthWrite: false,
     side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
     vertexShader: `
       varying vec3 localPoint, viewN, sight;
       void main() {
@@ -766,16 +820,21 @@ function createWowShieldMaterial(timeUniform) {
       varying vec3 localPoint, viewN, sight;
       uniform vec3 uColor;
       uniform float uTime;
+      uniform sampler2D uSpellTex;
       void main() {
         vec3 n = normalize(viewN), eye = normalize(sight);
-        float edge = pow(1.0 - abs(dot(n, eye)), 2.0);
-        vec3 p = localPoint;
-        vec3 web = abs(sin(p * 8.5 + sin(p.zxy * 5.5 + uTime * 0.8)));
-        float vein = 1.0 - smoothstep(0.03, 0.13, abs(web.x + web.z - web.y));
-        float baseRim = smoothstep(0.22, 0.0, p.y);
-        vec3 c = uColor * (0.55 + 0.9 * edge + 0.7 * vein) + vec3(0.76, 0.94, 1.0) * (0.55 * edge + 0.4 * vein + 0.65 * baseRim);
-        float alpha = clamp(0.10 + 0.68 * edge + 0.26 * vein + 0.42 * baseRim, 0.0, 0.92);
-        gl_FragColor = vec4(c, alpha);
+        float ndv = abs(dot(n, eye));
+        float edge = pow(1.0 - ndv, 2.6);
+        vec3 p = normalize(localPoint);
+        float az = atan(p.z, p.x) / 6.2831853 + 0.5;
+        vec3 flow = texture2D(uSpellTex, vec2(az * 3.0 + uTime * 0.04, p.y * 1.6 - uTime * 0.22)).rgb;
+        float sweep = exp(-abs(fract(p.y * 1.5 - uTime * 0.28) - 0.5) * 14.0) * 0.28;
+        float baseRim = smoothstep(0.18, 0.0, localPoint.y);
+        float bodyTint = (0.04 + 0.06 * flow.r) * (1.0 - baseRim);
+        vec3 rimCol = mix(uColor * 1.25, vec3(0.95, 0.99, 1.0), 0.45);
+        vec3 col = uColor * (bodyTint + sweep * (0.4 + 0.6 * flow.g) + edge * 0.65) + rimCol * (edge * 0.72 + baseRim * 0.78);
+        float aOut = clamp(0.06 + 0.68 * edge + 0.52 * baseRim + sweep * 0.18, 0.0, 0.84);
+        gl_FragColor = vec4(col, aOut);
         #include <colorspace_fragment>
       }`,
   });
@@ -1662,24 +1721,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
   if (!D?.isDemo || D.key === 2903 || !D.demoMeta?.slots) return { root, update() {} };
 
   const zoneGeo = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
-  const makeWowDecalMat = () => new THREE.ShaderMaterial({
-    uniforms: {
-      tint: { value: new THREE.Color(0x4df5a8) },
-      alpha: { value: 0.9 },
-      type: { value: 0.0 },
-      halfArc: { value: 0.7 },
-      prog: { value: 0.0 },
-      spin: vfxTime,
-    },
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-    vertexShader: 'varying vec2 v; void main(){ v = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: WOW_ZONE_FRAG,
-  });
+  const makeWowDecalMat = () => createWowZoneDecalMaterial(vfxTime, 0x4df5a8, 0.0);
 
   // 1) 地面法阵 / 分摊圈 / 危险圈 / 虚空黑水 / 熔岩地裂 / 扩散冲击波 池（最多 24 个）
   const zonePool = Array.from({ length: 24 }, () => {
@@ -1687,6 +1729,18 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     const mesh = new THREE.Mesh(zoneGeo, mat);
     mesh.position.y = 0.14;
     mesh.renderOrder = 4;
+    mesh.visible = false;
+    root.add(mesh);
+    return { mesh, mat };
+  });
+  // 1b) 立体分摊上升光柱池（bjoc Cosmicism Beacon 风格，赋予分摊圈真实 3D 垂直体积感）
+  const soakBeaconGeo = new THREE.CylinderGeometry(1, 1, 1, 28, 1, true);
+  soakBeaconGeo.translate(0, 0.5, 0);
+  const soakBeaconPool = Array.from({ length: 8 }, () => {
+    const mat = createSoakBeaconMaterial(vfxTime);
+    const mesh = new THREE.Mesh(soakBeaconGeo, mat);
+    mesh.position.y = 0.10;
+    mesh.renderOrder = 5;
     mesh.visible = false;
     root.add(mesh);
     return { mesh, mat };
@@ -1740,7 +1794,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     const g = new THREE.Group();
     const crystal = createSculptedCrystal(false, glowTex);
     const crystalSplit = createSculptedCrystal(true, glowTex);
-    const meteor = createSculptedMeteor(glowTex);
+    const meteor = createSculptedMeteor(glowTex, vfxTime);
     const sphereMat = createWowOrbMaterial(vfxTime);
     const sphere = new THREE.Mesh(new THREE.SphereGeometry(0.95, 16, 12), sphereMat);
     const sphereHalo = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -1758,23 +1812,27 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
   // 5) 场景 3D 立体道具（结晶柱 / 泰坦矩阵 / 通透护盾穹顶 / 虚空裂隙与黑洞 / 英雄幽影残影 / 暮光巨锤 / 传送门 / 圣光新月 / 星体 / 活体魔像或游荡虚空体）
   const makeMatrixMesh = () => {
     const g = new THREE.Group();
+    const goldMat = new THREE.MeshStandardMaterial({ color: 0xdcb464, metalness: 0.84, roughness: 0.24, emissive: 0x3b2608, emissiveIntensity: 0.28 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.75, 0.55, 8), goldMat);
+    base.position.y = 0.28;
     const py = new THREE.Mesh(
-      new THREE.OctahedronGeometry(1.45, 0),
-      new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0ea5e9, emissiveIntensity: 1.15, metalness: 0.55, roughness: 0.18 })
+      new THREE.OctahedronGeometry(1.15, 0),
+      new THREE.MeshStandardMaterial({ color: 0x2299e6, emissive: 0x0ea5e9, emissiveIntensity: 1.05, metalness: 0.45, roughness: 0.14, flatShading: true })
     );
-    py.scale.set(1.0, 1.85, 1.0);
-    py.position.y = 2.6;
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(2.3, 0.14, 10, 32).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.85, depthWrite: false })
-    );
-    ring.position.y = 0.25;
+    py.scale.set(0.82, 2.05, 0.82);
+    py.position.y = 2.75;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(1.72, 0.11, 10, 32).rotateX(Math.PI / 2), goldMat);
+    ring.position.y = 2.35;
+    const padMat = createWowZoneDecalMaterial(vfxTime, 0x38bdf8, 8.0);
+    const pad = new THREE.Mesh(zoneGeo, padMat);
+    pad.position.y = 0.12;
+    pad.scale.setScalar(2.45);
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0x60d5ff, transparent: true, opacity: 0.58, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0x60d5ff, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    halo.position.y = 2.6;
-    halo.scale.set(6.0, 6.0, 1);
-    g.add(py, ring, halo);
+    halo.position.y = 2.75;
+    halo.scale.set(5.2, 5.2, 1);
+    g.add(base, py, ring, pad, halo);
     return { g, py, ring, halo };
   };
 
@@ -1788,43 +1846,80 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
 
   const makeRiftMesh = () => {
     const g = new THREE.Group();
-    const core = new THREE.Mesh(
-      new THREE.CircleGeometry(0.92, 32).rotateX(-Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0x07020f, transparent: true, opacity: 0.92, depthWrite: false })
-    );
-    const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(0.98, 0.08, 12, 42).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xb45eff, transparent: true, opacity: 0.88, depthWrite: false })
-    );
+    const mat = createWowZoneDecalMaterial(vfxTime, 0xa855f7, 9.0);
+    const vortex = new THREE.Mesh(zoneGeo, mat);
+    vortex.position.y = 0.02;
+    vortex.renderOrder = 5;
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0x9b4dff, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0x9b4dff, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    halo.position.y = 0.35;
-    halo.scale.set(2.4, 2.4, 1);
-    g.add(core, rim, halo);
-    return { g, rim, halo };
+    halo.position.y = 0.45;
+    halo.scale.set(2.2, 2.2, 1);
+    g.add(vortex, halo);
+    return { g, rim: { material: { color: mat.uniforms.tint.value } }, mat, halo };
   };
 
   const makeWraithMesh = () => {
     const g = new THREE.Group();
-    const body = new THREE.Mesh(
-      new THREE.IcosahedronGeometry(1.35, 2),
-      new THREE.MeshStandardMaterial({ color: 0x26103d, emissive: 0xa855f7, emissiveIntensity: 1.2, roughness: 0.25, metalness: 0.3 })
-    );
-    body.scale.set(0.9, 1.45, 0.9);
-    body.position.y = 2.4;
-    const ring = new THREE.Mesh(
-      new THREE.TorusGeometry(1.85, 0.11, 8, 28).rotateX(Math.PI / 2),
-      new THREE.MeshBasicMaterial({ color: 0xe879f9, transparent: true, opacity: 0.78, depthWrite: false })
-    );
-    ring.position.y = 0.22;
+    const spellTex = createSpellNoiseTexture();
+    const bodyMat = new THREE.ShaderMaterial({
+      uniforms: { uTime: vfxTime, uColor: { value: new THREE.Color(0xa855f7) }, uSpellTex: { value: spellTex } },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      vertexShader: `
+        varying vec3 vN, vV, vPos;
+        uniform float uTime;
+        void main() {
+          vec3 p = position;
+          float wave = 0.14 * sin(p.y * 3.8 - uTime * 4.5 + p.x * 2.5);
+          p += normal * wave;
+          vPos = p;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          vN = normalize(normalMatrix * normal);
+          vV = normalize(-mv.xyz);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying vec3 vN, vV, vPos;
+        uniform float uTime;
+        uniform vec3 uColor;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float ndv = clamp(abs(dot(normalize(vN), normalize(vV))), 0.0, 1.0);
+          float fres = pow(1.0 - ndv, 2.2);
+          vec3 n = texture2D(uSpellTex, vec2(atan(vPos.z, vPos.x) * 0.45, vPos.y * 0.45 - uTime * 0.45)).rgb;
+          float darkA = clamp(0.76 * (0.45 + 0.55 * ndv), 0.0, 0.84);
+          vec3 premul = vec3(0.015, 0.006, 0.032) * darkA;
+          vec3 glow = uColor * (fres * (1.15 + 0.55 * n.g) + n.g * 0.28) + mix(uColor, vec3(1.0, 0.94, 1.0), 0.45) * pow(fres, 2.2) * 0.72;
+          float aOut = clamp(darkA + fres * 0.58, 0.0, 0.94);
+          gl_FragColor = vec4(premul + glow, aOut);
+          #include <colorspace_fragment>
+        }`,
+    });
+    bodyMat.emissive = bodyMat.uniforms.uColor.value;
+    const body = new THREE.Mesh(new THREE.IcosahedronGeometry(1.18, 2), bodyMat);
+    body.scale.set(0.84, 1.38, 0.84);
+    body.position.y = 2.2;
+    const poolMat = createWowZoneDecalMaterial(vfxTime, 0xa855f7, 9.0);
+    const pool = new THREE.Mesh(zoneGeo, poolMat);
+    pool.position.y = 0.14;
+    pool.scale.setScalar(1.9);
     const halo = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xd946ef, transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false,
+      map: glowTex, color: 0xa855f7, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    halo.position.y = 2.4;
-    halo.scale.set(5.6, 5.6, 1);
-    g.add(body, ring, halo);
-    return { g, body, ring, halo };
+    halo.position.y = 2.2;
+    halo.scale.set(4.4, 4.4, 1);
+    g.add(body, pool, halo);
+    return {
+      g,
+      body,
+      ring: { material: { color: poolMat.uniforms.tint.value } },
+      halo,
+    };
   };
 
   const makePortalMesh = () => {
@@ -1987,6 +2082,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     root,
     update(simTime, poses, dtSec = 0.016, paused = false) {
       for (const z of zonePool) z.mesh.visible = false;
+      for (const sb of soakBeaconPool) sb.mesh.visible = false;
       for (const f of fissurePool) f.mesh.visible = false;
       for (const c of conePool) c.mesh.visible = false;
       for (const b of beamPool) b.g.visible = false;
@@ -2007,9 +2103,9 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
       if (!slotMeta) return;
 
       const tSec = vfxTime.value;
-      let zi = 0, fi = 0, ci = 0, bi = 0, oi = 0;
+      let zi = 0, sbi = 0, fi = 0, ci = 0, bi = 0, oi = 0;
 
-      // A) 地面区域 & 熔岩地裂
+      // A) 地面区域 & 熔岩地裂（精准映射暴雪 11 类法阵语义，分摊圈额外升起 3D 垂直光幕）
       for (const item of slotMeta.demoZones || []) {
         if (simTime < item.a || simTime > item.b) continue;
         const frac = clamp((simTime - item.a) / Math.max(1, item.b - item.a), 0, 1);
@@ -2030,9 +2126,23 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         z.mesh.scale.setScalar(rad);
         const col = item.color ?? ZONE_COLORS[item.kind] ?? 0x4df5a8;
         z.mat.uniforms.tint.value.setHex(col);
-        z.mat.uniforms.type.value = (item.kind === 'void' || item.kind === 'eclipse') ? 5.0 : 0.0;
+        const zoneType = item.kind === 'soak' || item.kind === 'holy' ? 5.0
+          : (item.kind === 'void' || item.kind === 'eclipse') ? 10.0
+          : (item.kind === 'vortex' || item.kind === 'pull') ? 6.0
+          : (item.kind === 'rune' || item.kind === 'seal') ? 8.0
+          : (item.kind === 'cosmic' || item.kind === 'galaxy') ? 9.0
+          : 0.0;
+        z.mat.uniforms.type.value = zoneType;
         z.mat.uniforms.prog.value = item.fill === false ? 0.0 : frac;
-        z.mat.uniforms.alpha.value = item.alpha ?? 0.9;
+        z.mat.uniforms.alpha.value = item.alpha ?? 0.92;
+        if ((item.kind === 'soak' || item.kind === 'holy') && sbi < soakBeaconPool.length) {
+          const sb = soakBeaconPool[sbi++];
+          sb.mesh.visible = true;
+          sb.mesh.position.set(px, 0.12, pz);
+          sb.mesh.scale.set(rad * 0.92, clamp(rad * 1.15, 4.5, 11.5), rad * 0.92);
+          sb.mat.uniforms.uColor.value.setHex(col);
+          sb.mat.uniforms.uAlpha.value = 0.42 + 0.16 * Math.sin(tSec * 3.5 + sbi);
+        }
       }
 
       // B) 扩散/内收冲击波环
@@ -2067,7 +2177,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         c.mat.uniforms.alpha.value = fade;
       }
 
-      // D) 螺旋激光 / 引导射线 / 连线
+      // D) 螺旋激光 / 引导射线 / 连线（精炼核心与暗墨螺旋鞘层，杜绝荧光棒死白）
       const placeBeam = (x0, z0, x1, z1, width, colorHex, yH, isWarn) => {
         if (bi >= beamPool.length) return;
         const dx = x1 - x0, dz = z1 - z0;
@@ -2077,16 +2187,18 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         b.g.visible = true;
         b.g.position.set(x0, yH, z0);
         b.g.rotation.set(0, Math.atan2(dx, dz), 0);
-        b.core.scale.set(width * (isWarn ? 0.22 : 0.42), width * (isWarn ? 0.22 : 0.42), len);
-        b.outer.scale.set(width * (isWarn ? 0.55 : 1.0), width * (isWarn ? 0.55 : 1.0), len);
-        b.coreMat.color.setHex(isWarn ? colorHex : 0xffffff);
-        b.coreMat.opacity = isWarn ? 0.55 : 0.94;
+        const coreW = width * (isWarn ? 0.09 : 0.16);
+        const outerW = width * (isWarn ? 0.42 : 0.78);
+        b.core.scale.set(coreW, coreW, len);
+        b.outer.scale.set(outerW, outerW, len);
+        b.coreMat.color.setHex(colorHex).lerp(new THREE.Color(0xffffff), isWarn ? 0.25 : 0.48);
+        b.coreMat.opacity = isWarn ? 0.36 : 0.72;
         b.outerMat.uniforms.uColor.value.setHex(colorHex);
         b.outerMat.uniforms.uMode.value = isWarn ? 1.0 : 0.0;
         b.glow.position.set(0, 0, len);
-        b.glow.scale.setScalar(width * (isWarn ? 3.2 : 5.4));
+        b.glow.scale.setScalar(width * (isWarn ? 2.2 : 3.6));
         b.glow.material.color.setHex(colorHex);
-        b.glow.material.opacity = isWarn ? 0.45 : 0.82;
+        b.glow.material.opacity = isWarn ? 0.35 : 0.62;
       };
 
       for (const item of slotMeta.demoBeams || []) {
@@ -3127,15 +3239,48 @@ export async function attachPtrReal3dSkin({
   if (inlay && inlayStoneTex) {
     for (const mat of inlayTiles) inlayDarkMask(mat, inlayStoneTex, inlay);
   }
-  for (const material of surfaces) refineSurface(material, cutDepth, reliefEnabled);
+  const stoneGrainTex = createStoneMicroGrainTexture(maxAniso);
+  const floorHazeHex = new THREE.Color(cfg.haze || 0x1e1a30).multiplyScalar(0.58).getHex();
+  for (const material of surfaces) {
+    applyRealisticArenaFloorShader(material, {
+      cutDepth,
+      reliefEnabled,
+      timeUniform: vfxTime,
+      stoneGrainTex,
+      hazeColor: floorHazeHex,
+      accentColor: cfg.rimColor || 0x8b6cff,
+      keySuffix: 'ptr-pbr3',
+    });
+  }
   skinRoot.add(arenaRoot);
 
   const boundaryOutline = createBoundaryOutline(D.map);
   skinRoot.add(boundaryOutline);
 
+  const abyssMat = D.key === 2909
+    ? new THREE.ShaderMaterial({
+      uniforms: { uTime: vfxTime, uSpellTex: { value: createSpellNoiseTexture() } },
+      transparent: true,
+      depthWrite: false,
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+      fragmentShader: `
+        varying vec2 vUv;
+        uniform float uTime;
+        uniform sampler2D uSpellTex;
+        void main() {
+          float r = length(vUv);
+          if (r > 1.0) discard;
+          float fade = smoothstep(1.0, 0.36, r);
+          vec3 n = texture2D(uSpellTex, vUv * 1.4 + vec2(uTime * 0.015, -uTime * 0.01)).rgb;
+          vec3 col = mix(vec3(0.018, 0.010, 0.042), vec3(0.11, 0.04, 0.24), n.r * 0.65 + n.g * 0.35);
+          gl_FragColor = vec4(col, fade * 0.92);
+          #include <colorspace_fragment>
+        }`,
+    })
+    : (cfg.pool ? poolMaterial(cfg.pool) : new THREE.MeshBasicMaterial({ color: cfg.abyssColor || 0x0e1824 }));
   const abyssFloor = new THREE.Mesh(
-    new THREE.CircleGeometry(D.key === 2909 ? 115 : 280, 48).rotateX(-Math.PI / 2),
-    cfg.pool ? poolMaterial(cfg.pool) : new THREE.MeshBasicMaterial({ color: cfg.abyssColor || 0x0e1824 })
+    new THREE.CircleGeometry(D.key === 2909 ? 165 : 280, 48).rotateX(-Math.PI / 2),
+    abyssMat
   );
   abyssFloor.position.y = D.key === 2909 ? -18 : (cfg.pool ? -3.8 : -24);
   skinRoot.add(abyssFloor);
