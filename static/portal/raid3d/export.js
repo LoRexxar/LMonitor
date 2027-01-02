@@ -1,4 +1,4 @@
-import {mount as mountLive} from './player.js?v=live45';
+import {mount as mountLive} from './player.js?v=live46';
 import {
   Output, Mp4OutputFormat, BufferTarget, CanvasSource, EncodedAudioPacketSource,
   Input, BlobSource, MP4, EncodedPacketSink, canEncodeVideo,
@@ -55,7 +55,7 @@ export async function exportMovie({
       addEventListener() {}, removeEventListener() {},
     };
     if (ptr) {
-      const { mount: mountPtr } = await import('./ptr/viewer.js?v=36');
+      const { mount: mountPtr } = await import('./ptr/viewer.js?v=37');
       signal.throwIfAborted();
       player = mountPtr(document.createElement('div'), {
         boss, journalDifficulty, media, initialMode: mode, initialChapter: 0,

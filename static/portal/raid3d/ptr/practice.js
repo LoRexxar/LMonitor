@@ -7,12 +7,12 @@ import {
   assignedTo,
   batteries,
   duties
-} from './simulation.js?v=2';
+} from './simulation.js?v=3';
 import {
   plan,
   distance,
   shift
-} from './rules.js?v=2';
+} from './rules.js?v=3';
 import {
   attachPtrReal3dSkin,
   supportsReal3d
