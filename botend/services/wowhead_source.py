@@ -113,6 +113,28 @@ def check_blocks(blocks, previous=None, *, fetching=False):
         raise ValueError(reason)
     if previous:
         old = parse(previous)
+        if fetching:
+            # 仅校验副本。复用已知误吞闭标签、行直属伪链接的严格复原规则。
+            from .wowhead_tables import _restore_cell_links
+            _restore_cell_links(old)
+            layouts = list(root.select("div.wh-layout-table"))
+            for table in old.find_all("table"):
+                if not layouts or table.find(["tr", "td", "th", "table"]):
+                    continue
+                # 旧的无行布局表需在新容器中找回同一个物品和说明。
+                link = table.find("a", href=True)
+                note = table.find(["i", "em"])
+                if not link or not note or not note.get_text(strip=True):
+                    continue
+                ident = re.search(r"/item=(\d+)(?:/|$)", link["href"])
+                if not ident:
+                    continue
+                for layout in layouts:
+                    if (layout.find("a", href=re.compile(r"/item=" + ident[1] + r"(?:/|$)"))
+                            and " ".join(note.stripped_strings) in " ".join(layout.stripped_strings)):
+                        layouts.remove(layout)
+                        table.unwrap()
+                        break
         for image in old.select("img[src]"):
             if not wowhead_image_allowed(image["src"], include_managed=True):
                 image.decompose()
@@ -130,13 +152,42 @@ def check_blocks(blocks, previous=None, *, fetching=False):
                 raise ValueError(f"{key}减少 {n} → {after[key]}")
 
 
-def archive_body(root, url):
+def _body_metadata(body, entities, branch, soup):
+    """采集时只保留正文引用的实体及媒体，不保留整页 Gatherer 或请求上下文。"""
+    from .article_content_service import (_GATHERER_KINDS, _wowhead_screenshot_extensions_by_id,
+                                          _wowhead_videos_by_id)
+
+    kinds = {kind: str(code) for code, kind in _GATHERER_KINDS.items()}
+    refs = set(re.findall(r"""(?<![\w-])([\w-]+)=["']?(\d+)\b""", body.lower()))
+    rows = {}
+    for kind, ident in sorted(refs):
+        fields = entities.get((kind, ident))
+        if not fields or kind not in kinds:
+            continue
+        entry = {key: fields[key] for key in ("name", "icon", "quality", "description", "url") if key in fields}
+        if fields.get("thumbnail"):
+            entry["thumbnailUrl"] = fields["thumbnail"]
+        rows.setdefault(kinds[kind], {})[ident] = entry
+    ids = {ident for key, ident in refs if key in ("id", "screenshot", "video")}
+    videos = {}
+    for ident, item in _wowhead_videos_by_id(soup).items():
+        if ident in ids:
+            videos[ident] = {k: item[k] for k in ("videoType", "videoId", "thumbnailScreenshot", "caption")
+                             if isinstance(item.get(k), (str, int))}
+    ids.update(str(video.get("thumbnailScreenshot")) for video in videos.values())
+    for ident, ext in _wowhead_screenshot_extensions_by_id(soup).items():
+        if ident in ids:
+            rows.setdefault("91", {})[ident] = {"imageType": {"jpg": 2, "png": 3, "webp": 4}[ext]}
+    return {"rows": rows, "videos": videos, "branch": branch}
+
+
+def archive_body(root, url, *, entities, branch, soup):
     """只保存正文节点及解析出的标记字符串，固定 128 个槽，每槽压缩后最多 512 KiB。"""
     from .wowhead_bbcode_renderer import extract_wowhead_print_html_calls
 
     try:
         copy = BeautifulSoup(str(root), "html.parser")
-        for tag in copy.select("style,form,input,textarea,iframe,object,embed,svg,wh-source,meta,link"):
+        for tag in copy.select("style,form,input,textarea,iframe,object,embed,svg,wh-source,wh-context,meta,link"):
             tag.decompose()
         for comment in copy.find_all(string=lambda t: isinstance(t, Comment)):
             comment.extract()
@@ -150,6 +201,9 @@ def archive_body(root, url):
         for tag in copy.find_all(True):
             tag.attrs = {k: v for k, v in tag.attrs.items()
                          if k in ("id", "class", "href", "src", "rowspan", "colspan", "alt")}
+        context = copy.new_tag("wh-context")
+        context.string = json.dumps(_body_metadata(str(copy), entities, branch, soup), ensure_ascii=False)
+        copy.append(context)
         body = str(copy)
         if len(body) > 2_000_000:
             return
@@ -172,6 +226,17 @@ def archive_body(root, url):
 def replay_body(packed):
     """仅供离线解析，恢复正文参数，不恢复或运行任何站点脚本。"""
     soup = BeautifulSoup(gzip.decompress(packed).decode(), "html.parser")
+    meta = soup.find("wh-context")
+    if meta:
+        context = json.loads(meta.get_text())
+        title = {"forever": "[无限]", "classic": "[Classic]", "ptr": "[PTR]", "retail": "[Live]"}.get(context["branch"])
+        if title:
+            soup.insert(0, soup.new_tag("meta", property="og:title", content=title))
+        # 只重建原解析器读取的数据参数。所有字符串均经 JSON 编码，禁止恢复原脚本。
+        data = [f"WH.Gatherer.addData({int(code)},1,{json.dumps(rows)});" for code, rows in context["rows"].items()]
+        data.extend(f"g_videos[{int(ident)}]={json.dumps(row)};" for ident, row in context["videos"].items())
+        meta.name = "script"
+        meta.string = "".join(data).replace("<", r"\u003c")
     for tag in soup.find_all("wh-source"):
         calls = json.loads(tag.get_text())
         tag.name = "script"

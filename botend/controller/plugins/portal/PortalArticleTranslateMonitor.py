@@ -121,7 +121,12 @@ class PortalArticleTranslateMonitor(BaseScan):
                         article.content = content
                         article.content_fetch_retry_at = None
                         update_fields = ["content", "content_fetch_retry_at"]
-                        if blocks and not (article.content_blocks or "").strip():
+                        if article.source == "wowhead" and blocks != loads_blocks(article.content_blocks):
+                            # 单次保存正文与原文块，不能让旧译文继续对应变化后的原文。
+                            article.content_blocks = dumps_blocks(blocks)
+                            article.content_cn = article.content_blocks_cn = ""
+                            update_fields.extend(["content_blocks", "content_cn", "content_blocks_cn"])
+                        elif blocks and not (article.content_blocks or "").strip():
                             article.content_blocks = dumps_blocks(blocks)
                             update_fields.append("content_blocks")
                         article.save(update_fields=update_fields)

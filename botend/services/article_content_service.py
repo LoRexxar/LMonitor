@@ -156,12 +156,12 @@ def extract_structured_article(
                 title=(meta.get("content") if meta else "") or (heading.get_text(" ", strip=True) if heading else ""),
             ))
         from .wowhead_source import archive_body, prepare_body
+        entities = _wowhead_fallback_entity_metadata(soup, base_url=base_url)
         original = _select_article_root(soup, source="wowhead")
         if original is not None:
             prepare_body(soup, original)
             if archive_source:
-                archive_body(original, base_url)
-        entities = _wowhead_fallback_entity_metadata(soup, base_url=base_url)
+                archive_body(original, base_url, entities=entities, branch=branch, soup=soup)
         rendered_print_html = _materialize_wowhead_print_html(soup, base_url=base_url, entities=entities)
         if not rendered_print_html:
             _restore_wowhead_markup_screenshots(soup, base_url=base_url)
@@ -915,6 +915,11 @@ def _restore_empty_image_links(root, *, base_url: str, allowed_check=None):
             link.append(img)
 
 
+_GATHERER_KINDS = {1: "npc", 2: "object", 3: "item", 4: "item-set", 5: "quest", 6: "spell",
+                   8: "faction", 10: "achievement", 17: "currency", 100: "guide",
+                   168: "mount", 173: "mount", 174: "battle-pet", 201: "decor"}
+
+
 def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[str, str]]:
     """Use rendered fallback links as stable names/URLs for BBCode entities."""
     result = {}
@@ -933,9 +938,6 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
             current["name"] = item["name"]
         if item.get("icon"):
             current["icon"] = item["icon"]
-    kinds = {1: "npc", 2: "object", 3: "item", 4: "item-set", 5: "quest", 6: "spell",
-             8: "faction", 10: "achievement", 17: "currency", 100: "guide",
-             168: "mount", 173: "mount", 174: "battle-pet", 201: "decor"}
     mount_links = {}
     decoder = json.JSONDecoder()
     for script in soup.find_all("script"):
@@ -943,7 +945,7 @@ def _wowhead_fallback_entity_metadata(soup, *, base_url="") -> Dict[tuple, Dict[
         if "WH.Gatherer.addData" not in source:
             continue
         for match in re.finditer(r"WH\.Gatherer\.addData\(\s*(\d+)\s*,\s*\d+\s*,\s*(?=\{)", source):
-            kind = kinds.get(int(match[1]))
+            kind = _GATHERER_KINDS.get(int(match[1]))
             if not kind:
                 continue
             try:

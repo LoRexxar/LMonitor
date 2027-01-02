@@ -215,3 +215,57 @@ class WowheadSourceTests(SimpleTestCase):
         self.assertEqual(dom.em.text, "Description")
         self.assertTrue(dom.select_one('img[src*="1243214"]'))
         self.assertGreaterEqual(len(dom.select("br")), 3)
+
+    def test_refetch_only_discounts_proven_damage(self):
+        def block(text):
+            return [{"type": "html", "html": INTRO + text}]
+        bad = '<a href="https://www.wowhead.com/forever/news/3">td</a> Answer[/td]'
+        old = block("<table><tr><td>A</td>" + bad + "</tr></table>")
+        fixed = block("<table><tr><td>A</td><td>(3) Answer</td></tr></table>")
+        check_blocks(fixed, old, fetching=True)
+        for link in (bad.replace("[/td]", ""), bad.replace("td</a>", "real</a>")):
+            with self.assertRaisesRegex(ValueError, "链接减少"):
+                check_blocks(fixed, block("<table><tr><td>A</td>" + link + "</tr></table>"), fetching=True)
+        body = '<a href="https://www.wowhead.com/item=182083/example">Item</a><i>Explanation</i>'
+        layout = block('<div class="wh-layout-table">' + body + '</div>')
+        check_blocks(layout, block("<table><br>" + body + "</table>"), fetching=True)
+        with self.assertRaisesRegex(ValueError, "表格减少"):
+            check_blocks(layout, block("<table><tr><td>" + body + "</td></tr></table>"), fetching=True)
+        with self.assertRaisesRegex(ValueError, "图片减少"):
+            check_blocks(fixed, block('<img src="https://wow.zamimg.com/a.jpg">' * 2), fetching=True)
+
+    def test_scan_persists_new_pair_together(self):
+        monitor = PortalArticleTranslateMonitor(Mock(), None)
+        for same in (True, False):
+            blocks = [{"type": "html", "html": INTRO + RICH}]
+            prior = blocks if same else [{"type": "html", "html": INTRO}]
+            item = Mock(content="", content_blocks=json.dumps(prior), source="wowhead",
+                        content_cn="原译", content_blocks_cn="原译块", title="Title", url=URL)
+            with patch.object(monitor, "_select_pending_articles", return_value=[item]), \
+                    patch.object(monitor, "_fetch_content_blocks", return_value=blocks), \
+                    patch.object(monitor, "_repair_recent", return_value=0), \
+                    patch.object(monitor, "_translate", return_value=False), patch("time.sleep"):
+                monitor.scan(URL)
+            self.assertEqual(json.loads(item.content_blocks), blocks)
+            self.assertEqual((item.content_cn, item.content_blocks_cn), ("原译", "原译块") if same else ("", ""))
+            item.save.assert_called_once()
+
+    @patch("botend.services.article_content_service.materialize_wowhead_inline_tooltips")
+    def test_archive_metadata_replay(self, tooltips):
+        page = ('<meta property="og:title" content="[无限] Example">'
+                '<script>WH.Gatherer.addData(3,1,{"42":{"name_enus":"Sword","icon":"inv_sword"},'
+                '"999":{"name":"Unrelated"}});WH.Gatherer.addData(100,1,'
+                '{"123":{"url":"/forever/guide=123/example","user":"private"}});'
+                'WH.Gatherer.addData(91,1,{"72":{"imageType":2}});</script>'
+                + source(INTRO + "[item=42 tooltip][url guide=123]Guide[/url][screenshot id=72]"))
+        with patch("botend.services.wowhead_source.os.replace"), \
+                patch("botend.services.wowhead_source.tempfile.NamedTemporaryFile") as temp:
+            before = extract_structured_article(page, base_url=URL, source="wowhead", archive_source=True)
+            packed = temp.return_value.__enter__.return_value.write.call_args.args[0]
+        for word in ("Unrelated", "private", "WH.Gatherer"):
+            self.assertNotIn(word, gzip.decompress(packed).decode())
+        after = extract_structured_article(replay_body(packed), base_url=URL, source="wowhead")
+        self.assertEqual([call.kwargs["branch"] for call in tooltips.call_args_list], ["forever", "forever"])
+        for token in ("Sword", "inv_sword.jpg", "/forever/guide=123/example", "72.jpg"):
+            self.assertIn(token, before[0]["html"])
+        self.assertEqual(after, before)
