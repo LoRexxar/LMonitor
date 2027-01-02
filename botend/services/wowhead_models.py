@@ -72,7 +72,27 @@ def replace_model_frames(root, url):
         link["rel"] = "noopener noreferrer"
 
 
-def add_previews(soup, upload):
+def _matching_photo(link):
+    """仅认同一分组内唯一的物品、同名原图和紧随的单模型。"""
+    group = link.parent
+    if group.name != "div" or len(group.select("a.wh-model-source", limit=2)) != 1:
+        return ""
+    items = group.select('a[data-wh-entity="item"][data-wh-id]')
+    if len(items) != 1 or items[0].parent is not group:
+        return ""
+    photo = next((s for s in link.previous_siblings
+                  if s.name != "br" and (s.name or str(s).strip())), None)
+    if not photo or photo.name != "img" or not _SCREEN.fullmatch(photo.get("src", "")):
+        return ""
+    if not any(s is items[0] for s in photo.previous_siblings):
+        return ""
+    name = items[0].get_text(strip=True)
+    if not name or re.fullmatch(r"Item \d+", name) or photo.get("alt", "").strip() != name:
+        return ""
+    return photo["src"]
+
+
+def add_previews(soup, upload, upload_photo):
     """只对托管成功的预览插图。先记录原有图片，防止与紧邻的同图重复。"""
     seen = {img["src"] for img in soup.select("img[src]")}
     links = soup.select("a.wh-model-source[data-wh-preview]")
@@ -80,7 +100,10 @@ def add_previews(soup, upload):
     attempts = 0
     for link in links:
         preview = preview_url(link.attrs.pop("data-wh-preview"))
-        if not preview or preview in seen or attempts >= 4 or time.monotonic() >= deadline:
+        if not preview or preview in seen or attempts >= 24 or time.monotonic() >= deadline:
+            continue
+        photo = _matching_photo(link) if _THUMB.fullmatch(preview) else ""
+        if photo and (upload_photo(photo) or time.monotonic() >= deadline):
             continue
         seen.add(preview)
         attempts += 1

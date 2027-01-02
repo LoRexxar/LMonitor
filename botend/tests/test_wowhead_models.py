@@ -33,7 +33,7 @@ def page(markup):
 class ModelTests(SimpleTestCase):
     def fetch(self, markup, fail=False):
         def upload(url, **kwargs):
-            if fail and url == THUMB:
+            if url == (THUMB if fail is True else fail):
                 return ""
             return OSS + url.split("/")[-1]
         req = Mock(is_chrome=False)
@@ -52,6 +52,23 @@ class ModelTests(SimpleTestCase):
         self.assertCountEqual(sent, [PHOTO, THUMB])
         self.assertEqual([i["src"] for i in dom.select("img")], [OSS+"1243214.jpg", OSS+"98167.webp"])
         self.assertFalse(dom.select("a.wh-model-source img, a a"))
+
+    def test_item_photo_requires_same_name_and_group(self):
+        item = '[item=258515 tempname="Crimson Lupine"]'
+        photo = PHOTO.replace("1243214", "1243215")
+        image = f'[img src={photo} width=800 alt="Crimson Lupine"]'
+        model = MODEL.replace("98167", "138451")
+        group = f"[div]{item}\n[i]Description[/i]\n{image}\n{model}[/div]"
+        dom, sent = self.fetch("[table]" + group + "[/table]")
+        self.assertEqual(sent, [photo])
+        self.assertEqual(len(dom.select("img")), 1)
+        dom, sent = self.fetch(group, fail=photo)
+        self.assertEqual(len(dom.select("img.wh-model-preview")), 1)
+        for other in (group.replace(image, image.replace("Crimson", "Other")),
+                      group.replace(model, "[/div][div]" + model), group.replace(item, ""),
+                      group.replace(model, model + MODEL)):
+            dom, sent = self.fetch(other)
+            self.assertIn(THUMB.replace("119/98167", "211/138451"), sent)
 
     def test_no_guess_and_no_duplicates(self):
         for markup in ("[model race=1 items=22]", "[model npc=98167 slot=3]", "[db=classic]" + MODEL):
@@ -101,11 +118,14 @@ class ModelTests(SimpleTestCase):
     def test_model_archive_and_translation(self):
         with patch("botend.services.wowhead_source.os.replace"), \
                 patch("botend.services.wowhead_source.tempfile.NamedTemporaryFile") as temp:
-            blocks = extract_structured_article(page(MODEL), base_url=URL, source="wowhead", archive_source=True)
+            markup = "[db=live][modelviewer npc=98167 slot=0][/modelviewer][model npc=138451/][modelviewer npc=138874 /]"
+            blocks = extract_structured_article(page(markup), base_url=URL, source="wowhead", archive_source=True)
             packed = temp.return_value.__enter__.return_value.write.call_args.args[0]
         self.assertEqual(blocks, extract_structured_article(replay_body(packed), source="wowhead", base_url=URL))
+        self.assertEqual(blocks[0]["html"].count("data-wh-preview="), 3)
+        self.assertNotIn("[/modelviewer]", blocks[0]["html"])
         with patch("botend.services.article_image_service.download_and_upload_article_image",
-                   return_value=OSS+"98167.webp"):
+                   side_effect=lambda url, **kwargs: OSS + url.split("/")[-1]):
             saved = upload_article_images_in_blocks(blocks, article_url=URL, source="wowhead")
         translated = html_block_translate_texts(saved[0], {}, ["时空漫游第三周"])
         article = SimpleNamespace(url=URL, source="wowhead", title="Test", content=INTRO, content_cn="",
@@ -115,7 +135,8 @@ class ModelTests(SimpleTestCase):
             body = build_presentation(article)
         for key in ("content_blocks", "content_blocks_cn"):
             dom = BeautifulSoup(body[key][0]["html"], "html.parser")
-            self.assertTrue(dom.img.get("src"))
+            self.assertEqual([img["src"] for img in dom.select("img")],
+                             [OSS + name + ".webp" for name in ("98167", "138451", "138874")])
             self.assertEqual(dom.a["href"], URL)
         self.assertIn("时空漫游", translated["html"])
 
@@ -123,9 +144,10 @@ class ModelTests(SimpleTestCase):
         dom, sent = self.fetch(f"[model race=1 items=22 img={PHOTO}]")
         self.assertEqual(sent, [PHOTO])
         self.assertEqual(len(dom.select("img")), 1)
-        dom, sent = self.fetch("".join(f"[model npc={n} slot=0]" for n in range(1, 11)))
-        self.assertEqual(len(sent), 4)
-        self.assertEqual(len(dom.select("a.wh-model-source")), 10)
+        many = "".join(f"[modelviewer npc={n} slot=0]" for n in range(1, 27))
+        dom, sent = self.fetch(many)
+        self.assertEqual(len(sent), 24)
+        self.assertEqual(len(dom.select("a.wh-model-source")), 26)
 
     @patch("requests.get")
     def test_validate_cdn(self, get):

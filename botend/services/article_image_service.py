@@ -107,7 +107,7 @@ def upload_article_html_images(html_text, *, req=None, article_url="", source="p
                         url, req=req, article_url=article_url, source=source, model_preview=True) or ""
                 return upload_cache[url] if _is_managed_article_image_url(upload_cache[url]) else ""
 
-            changed = add_previews(soup, upload_preview)
+            changed = add_previews(soup, upload_preview, upload_url)
         for img in soup.find_all("img"):
             image_url = (img.get("src") or "").strip()
             source_url = (img.get("data-source-src") or "").strip()

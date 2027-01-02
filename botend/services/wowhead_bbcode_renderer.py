@@ -43,12 +43,12 @@ ENTITY_TAGS = {
     "zone", "decor", "title", "pet", "battle-pet", "mount", "outfit", "transmog-set", "enchant",
 }
 _VOID_TAGS = ENTITY_TAGS | {
-    "screenshot", "img", "br", "hr", "db", "icon", "model", "video", "youtube", "money", "bluetweet", "reddit",
+    "screenshot", "img", "br", "hr", "db", "icon", "model", "modelviewer", "video", "youtube", "money", "bluetweet", "reddit",
 }
 _KNOWN_TAGS = _VOID_TAGS | _CONTAINER_TAGS | _WRAPPER_ONLY_TAGS
 WOWHEAD_CLOSING_TAG = re.compile(r"\[/\s*(?:" + "|".join(sorted(_KNOWN_TAGS)) + r")\s*\]", re.I)
 INLINE_BBCODE = re.compile(
-    r"\[/?(?:del|ins|strike|s|span|icon|model|video|youtube|money|bluetweet|hr|reddit|"
+    r"\[/?(?:del|ins|strike|s|span|icon|model(?:viewer)?|video|youtube|money|bluetweet|hr|reddit|"
     + "|".join(sorted(ENTITY_TAGS)) + r")(?=[\s=\]])", re.I,
 )
 _STRUCTURAL_CONTEXTS = {"center", "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "list", "grid", "tabs"}
@@ -264,6 +264,8 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
 
 
 def _parse_open_tag(body: str, raw: str) -> Optional[BBNode]:
+    if body.endswith("/") and re.match(r"^model(?:viewer)?(?:\s|/)", body, re.I):
+        body = body[:-1].rstrip()
     match = re.match(r"^([A-Za-z][\w-]*)(?:=([^\s]+))?(?:\s+(.*))?$", body, re.S)
     if not match:
         return None
@@ -466,7 +468,7 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         return ""
     if name == "video":
         return _render_video(node, context)
-    if name == "model":
+    if name in ("model", "modelviewer"):
         from .wowhead_models import render_model
         return render_model(node, context)
     if name == "db":
