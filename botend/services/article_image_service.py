@@ -98,6 +98,16 @@ def upload_article_html_images(html_text, *, req=None, article_url="", source="p
                 upload_cache[image_url] = uploaded_url or ""
             return uploaded_url or ""
 
+        if source == "wowhead" and "data-wh-preview" in html_text:
+            from .wowhead_models import add_previews
+
+            def upload_preview(url):
+                if url not in upload_cache:
+                    upload_cache[url] = download_and_upload_article_image(
+                        url, req=req, article_url=article_url, source=source, model_preview=True) or ""
+                return upload_cache[url] if _is_managed_article_image_url(upload_cache[url]) else ""
+
+            changed = add_previews(soup, upload_preview)
         for img in soup.find_all("img"):
             image_url = (img.get("src") or "").strip()
             source_url = (img.get("data-source-src") or "").strip()
@@ -155,25 +165,28 @@ def upload_article_html_images(html_text, *, req=None, article_url="", source="p
         return html_text
 
 
-def download_and_upload_article_image(image_url, *, req=None, article_url="", source="portal"):
+def download_and_upload_article_image(image_url, *, req=None, article_url="", source="portal", model_preview=False):
     image_url = (image_url or "").strip()
     if not image_url or not image_url.startswith(("http://", "https://")):
         return ""
     try:
         from botend.interface.ossupload import ossUploadObject
-        resp = _fetch_image_response(image_url, req=req, source=source)
-        if not resp:
-            return ""
-        status_code = getattr(resp, "status_code", 200)
-        if int(status_code or 0) >= 400:
-            return ""
-        content = getattr(resp, "content", None)
-        if content is None:
-            text = getattr(resp, "text", "") or ""
-            content = text.encode("utf-8")
+        if model_preview:
+            from .wowhead_models import fetch_preview
+            content = fetch_preview(image_url, _get_request_proxies(req) if req else _get_configured_proxies())
+            headers = {}
+        else:
+            resp = _fetch_image_response(image_url, req=req, source=source)
+            if not resp or int(getattr(resp, "status_code", 200) or 0) >= 400:
+                return ""
+            headers = getattr(resp, "headers", {}) or {}
+            content = getattr(resp, "content", None)
+            if content is None:
+                text = getattr(resp, "text", "") or ""
+                content = text.encode("utf-8")
         if not content:
             return ""
-        suffix = _image_suffix(image_url, getattr(resp, "headers", {}) or {})
+        suffix = _image_suffix(image_url, headers)
         digest = sha1(image_url.encode("utf-8")).hexdigest()[:16]
         article_slug = _article_slug(article_url)
         safe_source = re.sub(r"[^a-zA-Z0-9_-]+", "-", source or "portal").strip("-") or "portal"

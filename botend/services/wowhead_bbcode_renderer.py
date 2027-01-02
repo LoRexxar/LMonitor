@@ -301,9 +301,17 @@ def render_wowhead_bbcode(
     entities: Optional[Dict[Tuple[str, str], Dict[str, str]]] = None,
     screenshot_extensions: Optional[Dict[str, str]] = None,
     videos: Optional[Dict[str, Dict[str, str]]] = None,
+    model_branch: str = "",
 ) -> str:
     root = parse_wowhead_bbcode(_normalize_markdown_links(markup or "", base_url))
+    channels = set(re.findall(r"\[db=([\w-]+)\]", markup or "", re.I))
+    channel = next(iter(channels)).lower() if channels else (
+        "live" if model_branch in ("", "retail") else model_branch)
+    if re.search(r"/(?:classic|forever|ptr|ptr-2|beta|tbc|wotlk|cata|mop-classic)/", base_url or "") and not channels:
+        channel = ""
     context = {
+        "model_channel": channel,
+        "model_ambiguous": len(channels) > 1,
         "base_url": base_url,
         "entities": entities or {},
         "screenshot_extensions": screenshot_extensions or {},
@@ -373,6 +381,8 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
     if name in {"td", "th"}:
         return _render_table_cell(node, children)
     if name == "url":
+        if 'class="wh-model-source"' in children:
+            return children
         if "guide" in node.attrs:
             if not re.fullmatch(r"[1-9][0-9]{0,12}", node.attrs["guide"]):
                 return children
@@ -457,10 +467,8 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
     if name == "video":
         return _render_video(node, context)
     if name == "model":
-        npc = node.attrs.get("npc", "")
-        if re.fullmatch(r"[1-9][0-9]{0,9}", npc):
-            return f'<a href="https://www.wowhead.com/npc={npc}">查看 NPC {npc} 的模型</a>'
-        return '<span class="wh-media-placeholder" hidden></span>'
+        from .wowhead_models import render_model
+        return render_model(node, context)
     if name == "db":
         return children
     if name in {"color", "size"}:

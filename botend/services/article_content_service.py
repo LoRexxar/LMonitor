@@ -159,10 +159,13 @@ def extract_structured_article(
         entities = _wowhead_fallback_entity_metadata(soup, base_url=base_url)
         original = _select_article_root(soup, source="wowhead")
         if original is not None:
+            from .wowhead_models import replace_model_frames
+            replace_model_frames(original, base_url)
             prepare_body(soup, original)
             if archive_source:
                 archive_body(original, base_url, entities=entities, branch=branch, soup=soup)
-        rendered_print_html = _materialize_wowhead_print_html(soup, base_url=base_url, entities=entities)
+        rendered_print_html = _materialize_wowhead_print_html(soup, base_url=base_url, entities=entities,
+                                                             model_branch=branch)
         if not rendered_print_html:
             _restore_wowhead_markup_screenshots(soup, base_url=base_url)
             _restore_wowhead_markup_item_table_cells(soup, base_url=base_url)
@@ -336,7 +339,8 @@ _BLOCK_BOUNDARIES = frozenset(
     "h1 h2 h3 h4 h5 h6 hr li main nav ol p pre section summary table tbody td tfoot th thead tr ul".split()
 )
 _OPAQUE_TAGS = {"script", "style", "iframe", "form", "noscript", "svg", "path", "title", "code", "pre", "template"}
-_OPAQUE_CLASSES = {"wh-unsupported-token", "wh-inline-symbol", "wh-media-placeholder", "wh-money", "wh-external-embed"}
+_OPAQUE_CLASSES = {"wh-unsupported-token", "wh-inline-symbol", "wh-media-placeholder", "wh-money", "wh-external-embed",
+                   "wh-model-source"}
 INLINE_MARK = re.compile(r"⟦(/?TAG|ATOM)_(\d+)⟧")
 _BRACKET_MARK = re.compile(r"⟦[^⟦⟧]*⟧")
 _ENGLISH_WORD = re.compile(r"[A-Za-z]+(?:[-'’][A-Za-z]+)*")
@@ -1052,7 +1056,7 @@ def _wowhead_lost_body_tail(fragment, fallback, markup: str) -> bool:
     return tail in " ".join(html.unescape(prose).split())
 
 
-def _materialize_wowhead_print_html(soup, *, base_url: str, entities) -> bool:
+def _materialize_wowhead_print_html(soup, *, base_url: str, entities, model_branch="") -> bool:
     """Render authoritative Wowhead BBCode into its target nodes.
 
     The browser version calls ``WH.markup.printHtml(markup, target_id, ...)``.
@@ -1099,6 +1103,7 @@ def _materialize_wowhead_print_html(soup, *, base_url: str, entities) -> bool:
                 entities=entities,
                 screenshot_extensions=screenshot_extensions,
                 videos=videos,
+                model_branch=model_branch,
             )
             if not rendered:
                 if markup.strip():
@@ -2230,6 +2235,8 @@ def _normalize_wowhead_paragraphs(root):
 
 def _normalize_wowhead_tree(soup, *, base_url="", entities=None, stats=None, tooltip_branch="", fetcher=None, req=None):
     from bs4 import NavigableString
+    from .wowhead_models import replace_model_frames
+    replace_model_frames(soup, base_url)
 
     stats = Counter() if stats is None else stats
     base_url = base_url or _WOWHEAD_ORIGIN

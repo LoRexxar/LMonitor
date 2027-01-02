@@ -185,9 +185,11 @@ def check_blocks(blocks, previous=None, *, fetching=False):
                 image.decompose()
         before, after = counts(old), counts(root)
         if fetching:
-            # 攻略等行内图标增加不能抵消正文图片减少。
+            # 可选模型预览缺失时保留原文入口，新增预览也不能抵消正文图片丢失。
             for node, metrics in ((old, before), (root, after)):
-                metrics["正文图片"] = len(node.select("img[src]:not(.wh-inline-icon)"))
+                previews = len(node.select("img.wh-model-preview[src] + a.wh-model-source[href]"))
+                metrics["图片"] -= previews
+                metrics["正文图片"] = len(node.select("img[src]:not(.wh-inline-icon)")) - previews
         if not invalid(old):
             before["表格行"] = len(old.find_all("tr"))
             after["表格行"] = len(root.find_all("tr"))
