@@ -402,6 +402,14 @@
   let preferVideo = false;
   const activeVariant = () => mode ? 'full' : !narration && boss?.films?.quiet ? 'quiet' : 'lesson';
   const hasReal3dFilm = (variant = activeVariant()) => Boolean(boss?.films3d?.[variant]);
+  function sameMedia(media, url) {
+    if (!url || !media?.src) return false;
+    const target = new URL(url, location.href).href;
+    if (media.src === target) return true;
+    const relay = media.src.match(/\/media\/([a-f0-9]{64})\/$/);
+    const direct = target.match(/-([a-f0-9]{64})\.(?:mp4|m4a)$/);
+    return Boolean(relay && direct && relay[1] === direct[1]);
+  }
   const hasLiveScene = (b = boss, g = current) => !!(b?.live || g?.ptr);
   const isPtrScene = (b = boss, g = current) => !!(g?.ptr && !b?.live);
   const failedVoices = new Set();
@@ -762,7 +770,7 @@
   function returnToVideo(reason = '') {
     const t = v.currentTime, run = playing();
     if (scene?.engine.practicing) scene.engine.exitPractice?.();
-    const reuse = scene?.keepFilm && scene.movieQuality === quality.value && !movie.error && movie.readyState >= 1;
+    const reuse = Boolean(scene?.keepFilm && !movie.error && movie.readyState >= 1);
     destroyScene();
     loadFilm(t, run, false, reuse);
     if (reason) notice(reason + '，已切换到视频');
@@ -1153,21 +1161,23 @@
     preferVideo = false;
     return current.ptr ? practicePTR() : mountScene(sceneStyle, { openPicker: true, forceFull: true });
   };
-  if ($('#film3dView')) $('#film3dView').onclick = () => {
-    if (!hasReal3dFilm()) return;
+  function selectFilmEdition(edition) {
+    if (edition === 'real3d' && !hasReal3dFilm()) return;
     preferVideo = true;
-    filmEdition = 'real3d';
-    if (preparing) return leavePreparation();
+    filmEdition = edition;
+    if (preparing) {
+      const wasBoot = !!source?.boot;
+      const at = source?.loaded ? v.currentTime : (source?.at ?? movie.currentTime);
+      const run = playing();
+      leavePreparation();
+      if (!wasBoot && source) loadFilm(at, run, false, true);
+      return;
+    }
     if (scene) return returnToVideo();
-    if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false);
-  };
-  $('#filmView').onclick = () => {
-    preferVideo = true;
-    filmEdition = 'pixel';
-    if (preparing) return leavePreparation();
-    if (scene) return returnToVideo();
-    if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false);
-  };
+    if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false, true);
+  }
+  if ($('#film3dView')) $('#film3dView').onclick = () => selectFilmEdition('real3d');
+  $('#filmView').onclick = () => selectFilmEdition('pixel');
   quality.onchange = () => {
     const owner = scene || preparing;
     if (owner) owner.engine?.setQuality(quality.value);
@@ -1204,6 +1214,7 @@
     const locked = savedRate !== null;
     $('#teach').disabled = $('#full').disabled = $('#sync').disabled = locked;
     syncRenderButtons(live);
+    let reused = false, activeUrl = '';
     if (startingScene && !isPtrScene()) {
       // 冷启动没有旧画面可保留，只加载场景和音轨。空视频仅暂存章节定位。
       releaseMedia(movie);
@@ -1213,18 +1224,25 @@
       movie.style.visibility = '';
       v.preload = 'auto';
       const filmUrl = using3dFilm ? boss.films3d[variant] : (light ? boss.light : boss.films)[variant];
-      if (!reuse && v.src !== filmUrl) v.src = filmUrl;
+      activeUrl = filmUrl;
+      reused = Boolean(reuse && sameMedia(v, filmUrl) && !v.error && v.readyState >= 1);
+      if (!reused && (v.error || !sameMedia(v, filmUrl))) v.src = filmUrl;
     } else if (isPtrScene()) {
       movie.style.visibility = 'hidden';
       v.preload = run ? 'auto' : 'metadata';
       const filmUrl = (light ? boss.light : boss.films)[variant];
-      if (!reuse && v.src !== filmUrl) v.src = filmUrl;
-    } else if (!reuse && v.src !== liveAudioUrl(mode)) {
-      selectAudio(mode);
+      activeUrl = filmUrl;
+      reused = Boolean(reuse && sameMedia(v, filmUrl) && !v.error && v.readyState >= 1);
+      if (!reused && (v.error || !sameMedia(v, filmUrl))) v.src = filmUrl;
+    } else {
+      const audioUrl = liveAudioUrl(mode);
+      activeUrl = audioUrl;
+      reused = Boolean(reuse && sameMedia(v, audioUrl) && !v.error && v.readyState >= 1);
+      if (!reused && (v.error || !sameMedia(v, audioUrl))) selectAudio(mode);
     }
-    if (t > 0 || reuse || startingScene) v.currentTime = t;
+    if (t > 0 || reused || startingScene) v.currentTime = t;
     v.playbackRate = Number($('#rate').value);
-    if (startingScene || live || (reuse && !v.seeking && v.readyState >= 3)) showStatus();
+    if (startingScene || live || ((reused || (activeUrl && sameMedia(v, activeUrl) && !v.error)) && !v.seeking && v.readyState >= 3)) showStatus();
     else buffering();
     syncScene();
     if (request !== source) return;
@@ -1549,6 +1567,7 @@
       step = bosses[pos].rows.findIndex(r => r.original === step);
     preferVideo = Boolean(state.video);
     sceneStyle = state.style || 'real3d';
+    filmEdition = state.edition || 'real3d';
     choose(pos, Number(full), step, false, state.video);
   }
   season.onchange = () => {
@@ -1566,7 +1585,7 @@
     selectVariant(next);
     const full = !!next.clip.films.full && (mode || !next.clip.films.lesson);
     const first = next.clip.cycles ? 0 : (order(next.index)[0] ?? 0);
-    history.pushState({depth:depth ? depth+1 : 0, role, video, style:sceneStyle}, '', link(next.clip, full ? 'all' : first));
+    history.pushState({depth:depth ? depth+1 : 0, role, video, style:sceneStyle, edition:filmEdition}, '', link(next.clip, full ? 'all' : first));
     choose(next.index, Number(full), null, false, video);
   };
   function voiceState() {
@@ -1620,6 +1639,7 @@
     const fragment = link(clip, full ? (step === null ? 'all' : 'full-' + step) : step);
     preferVideo = false;
     sceneStyle = 'real3d';
+    filmEdition = 'real3d';
     history.pushState({depth:1, role}, '', fragment);
     choose(index, Number(full), step, !!button.closest('.focus'));
   };
