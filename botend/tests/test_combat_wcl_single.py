@@ -172,7 +172,9 @@ class WclSingleTests(WclSingleFixture, TestCase):
         from botend.services.combat_replay_scene import arena
 
         for encounter, floor, key in [(3470,2606,41),(3445,2608,50),(3455,2608,59),(3497,2609,64),
-                                      (3420,2609,69),(3421,2607,71),(3429,2610,77),(3492,2610,78)]:
+                                      (3420,2609,69),(3421,2607,71),(3429,2610,77),(3492,2610,78),
+                                      (3540,2705,2902),(3541,2706,2903),(3542,2707,2904),(3543,2708,2905),
+                                      (3544,2709,2906),(3545,2710,2907),(3546,2711,2908),(3549,2698,2910)]:
             for ident in (encounter, 50000+encounter):
                 fight = dict(kind="首领", game_id=str(ident))
                 self.assertEqual(arena(fight, {floor})["key"], key)

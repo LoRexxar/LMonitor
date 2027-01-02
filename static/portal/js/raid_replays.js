@@ -704,7 +704,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js?v=19', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=20', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {
@@ -837,8 +837,8 @@
       else modules.push('encounter-director.js?v=live29', 'lesson-plans.js?v=live28');
     }
     if (style === 'real3d') {
-      modules.push('wow3d-skin.js?v=live40', 'GLTFLoader.js', 'SkeletonUtils.js');
-      import(sceneModule('models.js?v=live31')).then(({warmModels}) =>
+      modules.push('wow3d-skin.js?v=live41', 'GLTFLoader.js', 'SkeletonUtils.js');
+      import(sceneModule('models.js?v=live32')).then(({warmModels}) =>
         warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
     }
     for (const name of modules) {
@@ -860,7 +860,7 @@
       if (owner !== scene || signal.aborted || document.hidden || sceneStyle !== 'real3d' ||
           network?.saveData || /^(slow-)?[23]g$/.test(network?.effectiveType) ||
           source?.waiting || v.seeking || (!owner.ptrScene && v.readyState < 3)) return;
-      import(sceneModule('models.js?v=live31')).then(({warmModels}) =>
+      import(sceneModule('models.js?v=live32')).then(({warmModels}) =>
         warmModels(next.k, raid3dAssetMap, host.dataset.assets, signal, true)).catch(() => {});
     };
     setTimeout(() => {
@@ -941,10 +941,10 @@
       owner.timer = setTimeout(() => stopPreparation(owner, '3D 场景初始化超时'), desiredStyle === 'real3d' ? 60000 : 30000);
       try {
         if (desiredStyle === 'real3d') {
-          import(sceneModule('models.js?v=live31')).then(({ warmModels }) =>
+          import(sceneModule('models.js?v=live32')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=35'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=36'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -1022,7 +1022,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics44') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics45') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
@@ -1448,7 +1448,7 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live40', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live41', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const variant = activeVariant();
       const blob = await exportMovie({

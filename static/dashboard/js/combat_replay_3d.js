@@ -1,7 +1,7 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
-import {BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live31';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live40';
+import {BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live32';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live41';
 import {
     createWowZoneDecalMaterial,
     createSoftUnitRingMaterial,
@@ -668,16 +668,56 @@ function markers(context, camera, entries, signal) {
     return {paint, pick};
 }
 
-// 没有对应房间时以当前楼层的实测区域为原点，格线相隔五码。
+// 没有对应房间时以当前楼层的实测区域为原点，采用暗石雕纹底板与抗锯齿五码战术网格。
 function coordinateFloor(arena) {
     const floor = new T.Group();
-    const plane = new T.Mesh(new T.PlaneGeometry(1000,1000), new T.MeshBasicMaterial({
-        color:0x33485b
-    }));
-    plane.rotation.x = -Math.PI/2;
+    const mat = new T.ShaderMaterial({
+        uniforms: {
+            uStoneDark: {value: new T.Color(0x162230)},
+            uStoneLight: {value: new T.Color(0x223347)},
+            uGridMajor: {value: new T.Color(0x5280a0)},
+            uGridMinor: {value: new T.Color(0x314a60)},
+        },
+        vertexShader: `
+            varying vec3 vWorld;
+            varying vec2 vLocal;
+            void main() {
+                vLocal = position.xz;
+                vec4 wp = modelMatrix * vec4(position, 1.0);
+                vWorld = wp.xyz;
+                gl_Position = projectionMatrix * viewMatrix * wp;
+            }
+        `,
+        fragmentShader: `
+            uniform vec3 uStoneDark, uStoneLight, uGridMajor, uGridMinor;
+            varying vec3 vWorld;
+            varying vec2 vLocal;
+            float hash21(vec2 p) {
+                p = fract(p * vec2(123.34, 456.21));
+                p += dot(p, p + 45.32);
+                return fract(p.x * p.y);
+            }
+            float gridLine(vec2 coord, float stepSize, float width) {
+                vec2 g = abs(fract(coord / stepSize - 0.5) - 0.5) / fwidth(coord / stepSize);
+                return 1.0 - smoothstep(0.0, width, min(g.x, g.y));
+            }
+            void main() {
+                vec2 cell = floor(vWorld.xz / 5.0);
+                float tileTone = hash21(cell) * 0.65 + hash21(floor(vWorld.xz * 0.7)) * 0.35;
+                vec3 col = mix(uStoneDark, uStoneLight, tileTone * 0.75);
+                float minor = gridLine(vWorld.xz, 5.0, 1.25);
+                float major = gridLine(vWorld.xz, 25.0, 1.6);
+                float distFade = 1.0 - smoothstep(95.0, 260.0, length(vLocal));
+                col = mix(col, uGridMinor, minor * 0.42 * distFade);
+                col = mix(col, uGridMajor, major * 0.68 * distFade);
+                col = mix(vec3(0.06, 0.10, 0.15), col, 0.35 + 0.65 * distFade);
+                gl_FragColor = vec4(col, 1.0);
+            }
+        `,
+    });
+    const plane = new T.Mesh(new T.PlaneGeometry(1000,1000).rotateX(-Math.PI/2), mat);
     plane.position.y = -.08;
-    const grid = new T.GridHelper(1000,200,0x8398a8,0x526b7e);
-    floor.add(plane,grid);
+    floor.add(plane);
     arena.add(floor);
     return floor;
 }
@@ -725,7 +765,7 @@ export async function createScene({actors, track, duration, deaths, events:mecha
         const npc = !player && Number(actor.guid.split('-')[5]);
         const innerEnemy = scene.key===41 && npc===268204;
         const beacon = custom && npc===268181;
-        const model = cfg?.byNpcId[npc];
+        const model = cfg?.byNpcId?.[npc];
         const boss = !player && (scene.primary.length ? scene.primary.includes(npc) : actor.is_boss);
         if (!player && !model && !boss && !beacon && !innerEnemy && !actor.is_boss_add && (cfg || actor.side !== 'enemy')) continue;
         const group = new T.Group();

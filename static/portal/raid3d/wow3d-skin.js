@@ -2,7 +2,7 @@ import * as THREE from './three.module.min.js';
 import { GLTFLoader } from './GLTFLoader.js';
 import * as SkeletonUtils from './SkeletonUtils.js';
 
-import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } from './models.js?v=live31';
+import { BOSS_CONFIGS, HERO_DEFS, modelUrl, fetchGlbBytes, fetchModelBytes } from './models.js?v=live32';
 import {
   createStudioEnvironment,
   createCosmicSkyDome,
@@ -118,6 +118,41 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform, useSkyD
         renderer.shadowMap.type = originalShadowType;
       }
     },
+  };
+}
+
+// WMO 地板若含透明背景压黑或黑斑边角，用同场地无缝石材按亮度平滑补底，保留原始金环与建筑镶嵌。
+function inlayDarkMask(material, stoneTex, inlay) {
+  stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
+  const original = material.onBeforeCompile;
+  const key = material.customProgramCacheKey();
+  const tint = new THREE.Color(inlay.tint || 0xffffff).multiplyScalar(0.72);
+  material.customProgramCacheKey = () => key + ':live-inlay';
+  material.onBeforeCompile = (shader, renderer) => {
+    original.call(material, shader, renderer);
+    shader.uniforms.inlayStone = { value: stoneTex };
+    shader.uniforms.inlayTint = { value: tint };
+    shader.uniforms.inlayScale = { value: inlay.scale || 20.0 };
+    shader.uniforms.inlayRange = { value: new THREE.Vector2(inlay.lo ?? 0.05, inlay.hi ?? 0.20) };
+    shader.vertexShader = 'varying vec3 inlayPos;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>',
+      '#include <begin_vertex>\ninlayPos = (modelMatrix * vec4(position, 1.0)).xyz;'
+    );
+    shader.fragmentShader =
+      'varying vec3 inlayPos; uniform sampler2D inlayStone; uniform vec3 inlayTint; uniform float inlayScale; uniform vec2 inlayRange;\n' +
+      shader.fragmentShader.replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        #ifdef USE_MAP
+          vec3 origSample = texture2D(map, vMapUv).rgb;
+          vec3 blurSample = texture2D(map, vMapUv, 2.2).rgb;
+          float origLuma = dot(origSample, vec3(.299, .587, .114));
+          float blurLuma = dot(blurSample, vec3(.299, .587, .114));
+          float keepMask = smoothstep(inlayRange.x, inlayRange.y, min(origLuma, blurLuma * 1.12));
+          vec3 stoneRgb = texture2D(inlayStone, inlayPos.xz / inlayScale).rgb * inlayTint * diffuse;
+          diffuseColor.rgb = mix(stoneRgb, diffuseColor.rgb, keepMask);
+        #endif`
+      );
   };
 }
 
@@ -627,6 +662,9 @@ export async function attachReal3dSkin(engine, scanned, {
   const reliefEnabled = {value: true};
   const neutral = new THREE.Color(0xe8e5df);
   const inlay = cfg.floor || arena?.parser.json.extras?.floorLayers;
+  const darkInlay = cfg.floorInlay;
+  const darkInlayTiles = new Set();
+  let darkInlayStoneTex = null;
   let stone, tile;
   arenaRoot.traverse(o => {
     if (!o.isMesh) return;
@@ -651,9 +689,16 @@ export async function attachReal3dSkin(engine, scanned, {
         if (index === inlay.stone) stone = o.material.map;
         if (index === inlay.tile) tile = o.material;
       }
+      if (darkInlay && index !== undefined) {
+        if (index === darkInlay.stone && o.material.map) darkInlayStoneTex = o.material.map;
+        if (index === darkInlay.tile) darkInlayTiles.add(o.material);
+      }
     }
   });
   if (tile && stone) tile.onBeforeCompile = shader => stoneInlay(shader, stone, inlay.blend);
+  if (darkInlay && darkInlayStoneTex) {
+    for (const mat of darkInlayTiles) inlayDarkMask(mat, darkInlayStoneTex, darkInlay);
+  }
   const outerNode = cfg.wingCutaway ? arenaRoot.getObjectByName('outer_temple') : null;
   if (outerNode) {
     outerNode.traverse(o => {

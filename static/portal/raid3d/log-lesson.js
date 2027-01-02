@@ -1,5 +1,5 @@
 // 教学只取脱敏后的击杀轨迹。音频提供时钟，镜头、光环和技能与日志页共用同一绘制器。
-import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=tactics41';
+import {createScene} from '../../dashboard/js/combat_replay_3d.js?v=tactics42';
 import {mountDrills} from './log-practice.js?v=tactics30';
 
 async function readTrack(response) {
@@ -130,7 +130,7 @@ export function mount(host, options) {
     for (const name of ['seeked','pause','playing','loadedmetadata','timeupdate'])
       media.addEventListener(name,redraw,{signal});
     try {
-      const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=14');
+      const { mountSandboxHost } = await import('./ptr/sandbox-host.js?v=15');
       if (!signal.aborted) {
         sandbox = mountSandboxHost(host, {
           boss,

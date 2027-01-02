@@ -16,7 +16,7 @@ import {
 import {
   attachPtrReal3dSkin,
   supportsReal3d
-} from './ptr-skin.js?v=27';
+} from './ptr-skin.js?v=28';
 import {
   createHdrBloomComposer,
   createAdaptiveQuality,

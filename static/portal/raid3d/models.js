@@ -185,6 +185,7 @@ export const BOSS_CONFIGS = {
       geode:    { file: 'add_geode.glb',           h: 2.9,  sink: 0.05 },
     },
     byLabel: { '艾泽巨兽': 'azhemoth', '不羁': 'unbound', '裂片': 'shard', '爆裂晶簇': 'geode' },
+    byNpcId: { 271466: 'azhemoth', 271787: 'unbound', 273091: 'shard', 271477: 'geode', 278925: 'geode' },
     defaultAdd: 'shard',
   },
   2903: {
@@ -198,6 +199,7 @@ export const BOSS_CONFIGS = {
       kethrezar: { file: 'boss_kethrezar.glb', h: 13.0, sink: 0.15 },
     },
     byLabel: { '凯瑟雷扎尔': 'kethrezar' },
+    byNpcId: { 266276: 'kethrezar' },
     defaultAdd: 'kethrezar',
   },
   2904: {
@@ -211,6 +213,7 @@ export const BOSS_CONFIGS = {
       eccutus: { file: 'boss_eccutus.glb', h: 12.2, sink: 0.12 },
     },
     byLabel: { '熔炉守望者埃库图斯': 'eccutus' },
+    byNpcId: { 266404: 'eccutus' },
     defaultAdd: 'eccutus',
   },
   2905: {
@@ -229,6 +232,7 @@ export const BOSS_CONFIGS = {
       arator:   { file: 'hero_arator.glb',       h: 2.6,  sink: 0.02 },
     },
     byLabel: { '维希拉斯': 'vixilath', '飞翼恐魔': 'horror', '钻地者': 'burrower', '神谕者': 'oracle', '阿拉托尔': 'arator' },
+    byNpcId: { 266400: 'vixilath', 270849: 'horror', 270850: 'burrower', 274608: 'oracle', 274614: 'arator' },
     defaultAdd: 'burrower',
   },
   2906: {
@@ -251,6 +255,10 @@ export const BOSS_CONFIGS = {
       '神谕者': 'oracle', '图拉扬': 'turalyon', '阿拉托尔': 'arator',
       '战士': 'warrior', '战斗法师': 'battlemage', '影魔': 'shadowfiend', '孤独化身': 'solitude',
     },
+    byNpcId: {
+      274608: 'oracle', 274611: 'turalyon', 274613: 'turalyon', 274614: 'arator',
+      274665: 'warrior', 274620: 'battlemage', 277657: 'shadowfiend', 275204: 'solitude',
+    },
     defaultAdd: 'shadowfiend',
   },
   2907: {
@@ -267,6 +275,7 @@ export const BOSS_CONFIGS = {
       small:    { file: 'add_gemellus.glb',  h: 2.6,  sink: 0.04 },
     },
     byLabel: { '至尊吉美尔鲁斯': 'gemellus', '大型': 'large', '分体': 'split', '小型': 'small' },
+    byNpcId: { 266913: 'gemellus', 275579: 'large', 276021: 'split', 275580: 'small' },
     defaultAdd: 'large',
   },
   2908: {
@@ -286,6 +295,10 @@ export const BOSS_CONFIGS = {
     byLabel: {
       '阿扎达斯的回响': 'archaedas', '守卫': 'warder', '管理者': 'manager',
       '封锁装置': 'containment', '组件': 'containment', '黑暗之蚀': 'eclipse',
+    },
+    byNpcId: {
+      272770: 'archaedas', 275377: 'warder', 275381: 'warder', 279109: 'manager',
+      276012: 'containment', 277002: 'eclipse',
     },
     defaultAdd: 'warder',
   },
@@ -325,6 +338,7 @@ export const BOSS_CONFIGS = {
       golem:     { file: 'add_azerite_golem.glb',    h: 5.8,  sink: 0.08 },
     },
     byLabel: { '诺克提纳克斯': 'noctinaxx', '水晶': 'crystal', '魔像': 'golem' },
+    byNpcId: { 265255: 'noctinaxx', 265256: 'crystal', 268245: 'golem' },
     defaultAdd: 'crystal',
   },
 };

@@ -22,21 +22,73 @@ ARENAS = {
     3513: (3513, 2669, 1828.49, 0, 0, 0, 1, (267861,)),
 }
 
+# 12.2 第三赛季 PTR 团本（世界之核 / 齿轮堡）：战斗号 -> (实景 3D 场景键, 合法楼层集, 主首领 NPC)。
+# 场地坐标中心按本场实际交战采样范围对齐，不硬编码像素偏移。
+WORLDCORE_FLOORS = frozenset({2705, 2706, 2707, 2708, 2709, 2710, 2711, 2713})
+GEARHOLD_FLOORS = frozenset({2698})
+PTR_ARENAS = {
+    3540: (2902, WORLDCORE_FLOORS, (271466,)),  # 艾泽巨兽
+    3541: (2903, WORLDCORE_FLOORS, (266276,)),  # 凯瑟雷扎尔
+    3542: (2904, WORLDCORE_FLOORS, (266404,)),  # 熔炉守望者埃库图斯
+    3543: (2905, WORLDCORE_FLOORS, (266400,)),  # 维希拉斯
+    3544: (2906, WORLDCORE_FLOORS, (274608,)),  # 神谕者
+    3545: (2907, WORLDCORE_FLOORS, (266913,)),  # 至尊吉美尔鲁斯
+    3546: (2908, WORLDCORE_FLOORS, (272770,)),  # 阿扎达斯的回响
+    3549: (2910, GEARHOLD_FLOORS, (265255,)),   # 诺克提纳克斯
+}
+
 
 def primary_npcs(encounter):
-    profile = ARENAS.get(canonical_encounter_id(encounter))
-    return profile[-1] if profile else ()
+    eid = canonical_encounter_id(encounter)
+    profile = ARENAS.get(eid)
+    if profile:
+        return profile[-1]
+    ptr_profile = PTR_ARENAS.get(eid)
+    return ptr_profile[-1] if ptr_profile else ()
 
 
 def arena(fight, maps):
     if fight["kind"] != "首领" or not maps:
         return None
-    profile = ARENAS.get(canonical_encounter_id(fight["game_id"]))
+    eid = canonical_encounter_id(fight["game_id"])
+    profile = ARENAS.get(eid)
     if profile and profile[1] in maps:
         key, floor, north, west, u, v, scale, primary = profile
         return dict(key=key, floor=floor, x=north-v*scale, y=west-u*scale, primary=primary)
+    ptr_profile = PTR_ARENAS.get(eid)
+    if ptr_profile and (ptr_profile[1] & maps):
+        key, _, primary = ptr_profile
+        return dict(key=key, floor=None, x=None, y=None, primary=primary)
     # 没有匹配的场地时仍可按实际码数回看移动和施法，不能套用其他房间。
     return dict(key=0, floor=None, primary=[])
+
+
+def _ptr_center(db, bounds, floors):
+    """取本场战斗主楼层 5%–95% 截尾包围盒中心，将实测世界坐标对齐到 12.2 3D 场地原点。"""
+    floor_ids = json.dumps(sorted(floors))
+    row = db.execute(
+        """SELECT map FROM sample
+        WHERE line BETWEEN ? AND ? AND ms BETWEEN ? AND ?
+          AND map IN (SELECT value FROM json_each(?))
+        GROUP BY map ORDER BY COUNT(*) DESC, map LIMIT 1""",
+        (*bounds, floor_ids),
+    ).fetchone()
+    if not row:
+        return None, 0.0, 0.0
+    main_floor = row[0]
+    pts = db.execute(
+        """SELECT x, y FROM sample
+        WHERE line BETWEEN ? AND ? AND ms BETWEEN ? AND ? AND map=?""",
+        (*bounds, main_floor),
+    ).fetchall()
+    if not pts:
+        return main_floor, 0.0, 0.0
+    xs = sorted(p[0] for p in pts)
+    ys = sorted(p[1] for p in pts)
+    n = len(xs)
+    lo = n // 20
+    hi = max(lo, n - 1 - lo)
+    return main_floor, (xs[lo] + xs[hi]) / 2.0, (ys[lo] + ys[hi]) / 2.0
 
 
 def timeline(db, fight, end, *, facing):
@@ -50,6 +102,11 @@ def timeline(db, fight, end, *, facing):
     scene = arena(fight, maps)
     if scene is None:
         raise LookupError
+    if scene["key"] and scene.get("x") is None:
+        ptr_profile = PTR_ARENAS.get(canonical_encounter_id(fight["game_id"]))
+        if ptr_profile:
+            floor, cx, cy = _ptr_center(db, bounds, ptr_profile[1])
+            scene.update(floor=floor, x=cx, y=cy)
     if scene["key"] == 78:
         track = combat_replay_ulatek.timeline(db, fight, end, facing=facing)
     else:
@@ -58,7 +115,7 @@ def timeline(db, fight, end, *, facing):
         for spell in track["spells"]:
             if str(spell).isdigit() and int(spell) in combat_replay_grotto_kithix.CAST_NAMES:
                 track["spells"][spell] = combat_replay_grotto_kithix.CAST_NAMES[int(spell)]
-    if scene["key"]:
+    if scene["key"] in combat_replay_venom.HANDLERS:
         track["specials"] = combat_replay_venom.build(db, bounds, scene, facing, track["casts"])
     return dict(track, scene=scene, name=fight["name"])
 
