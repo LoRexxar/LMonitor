@@ -1775,27 +1775,32 @@ function makeTileableHashNoise(size, seedOffset = 0) {
 
 let cachedStoneGrainTex = null;
 /**
- * 256×256 无缝风化石材微颗粒贴图（零网络开销）：
- * R = 中尺度石板斑驳风化，G = 细尺度矿脉凿痕与微孔，B = 细微晶体反光点。
+ * 512×512 高清无缝风化石材微颗粒贴图（零网络开销）：
+ * R = 高反差石板矿物斑驳与粗风化，G = 锐利凿痕/细微裂纹/石孔凹坑，B = 磨损抛光反光蒙版（决定粗糙度变化）。
  */
 export function createStoneMicroGrainTexture(maxAniso = 8) {
   if (cachedStoneGrainTex) return cachedStoneGrainTex;
-  const size = 256;
+  const size = 512;
   const data = new Uint8Array(size * size * 4);
   const fbmA = makeTileableHashNoise(64, 17);
   const fbmB = makeTileableHashNoise(64, 83);
   const fbmC = makeTileableHashNoise(64, 199);
+  const fbmD = makeTileableHashNoise(64, 419);
   for (let y = 0; y < size; y++) {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      const coarse = fbmA(u, v, 4, 6);
-      const ridge = 1.0 - Math.abs(fbmB(u + coarse * 0.08, v - coarse * 0.08, 4, 10) * 2.0 - 1.0);
-      const fine = fbmC(u, v, 3, 18);
-      const crack = Math.pow(clamp(ridge, 0, 1), 6.0);
-      const rVal = clamp(coarse * 0.78 + (1.0 - crack) * 0.22, 0, 1);
-      const gVal = clamp(fine * 0.72 + (1.0 - crack) * 0.28, 0, 1);
-      const bVal = clamp(Math.pow(fine, 2.2) * 0.8 + coarse * 0.2, 0, 1);
+      const coarse = fbmA(u, v, 4, 8);
+      const warpU = u + (coarse - 0.5) * 0.09;
+      const warpV = v - (coarse - 0.5) * 0.09;
+      const ridge1 = 1.0 - Math.abs(fbmB(warpU, warpV, 4, 12) * 2.0 - 1.0);
+      const ridge2 = 1.0 - Math.abs(fbmD(u * 2.0, v * 2.0, 3, 16) * 2.0 - 1.0);
+      const fine = fbmC(u, v, 3, 28);
+      const crack = Math.max(Math.pow(clamp(ridge1, 0, 1), 8.0), Math.pow(clamp(ridge2, 0, 1), 10.0) * 0.75);
+      const pit = fine < 0.28 ? (0.28 - fine) * 2.6 : 0.0;
+      const rVal = clamp((coarse - 0.5) * 1.45 + 0.5 - crack * 0.42 - pit * 0.25, 0, 1);
+      const gVal = clamp(fine * 0.78 + 0.12 - crack * 0.65 - pit * 0.45, 0, 1);
+      const bVal = clamp(Math.pow(coarse, 1.5) * 0.65 + fine * 0.35 - crack * 0.75, 0, 1);
       const idx = (y * size + x) * 4;
       data[idx] = Math.round(rVal * 255);
       data[idx + 1] = Math.round(gVal * 255);
@@ -1907,36 +1912,53 @@ export function applyRealisticArenaFloorShader(material, {
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-          float floorNear = 1.0 - smoothstep(20.0, 118.0, length(vViewPosition));
+          float floorNear = 1.0 - smoothstep(26.0, 138.0, length(vViewPosition));
           float floorMetal = 0.0;
           float floorGrain = 0.0;
+          float floorSpecWear = 0.5;
+          float floorSeamH = 1.0;
           float floorLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
           #ifdef USE_MAP
             vec3 base = diffuseColor.rgb;
             vec3 texel = texture2D(${source}, ${uv}).rgb;
-            vec3 blur = texture2D(${source}, ${uv}, 1.35).rgb;
-            vec3 edge = clamp((texel - blur) * 0.52, vec3(-0.055), vec3(0.055));
-            base += clamp(edge * diffuse, -base * 0.24, base * 0.34) * (0.35 + 0.65 * floorNear);
+            vec3 blur = texture2D(${source}, ${uv}, 1.45).rgb;
+            vec3 edge = clamp((texel - blur) * 0.68, vec3(-0.075), vec3(0.075));
+            base += clamp(edge * diffuse, -base * 0.30, base * 0.42) * (0.40 + 0.60 * floorNear);
 
-            // 双尺度无公度石材微颗粒（与世界坐标绑定，近景石板凿痕清晰、远景自然柔化）
-            vec2 stoneUV = surfacePos.xz * 0.056;
-            float coarseG = texture2D(uStoneGrain, stoneUV).r;
-            float fineG = texture2D(uStoneGrain, mat2(2.31, 3.77, -3.77, 2.31) * stoneUV).g;
-            floorGrain = clamp((coarseG - 0.48) * 1.65 + (fineG - 0.48) * 1.35, -0.34, 0.34);
+            // 双尺度高频世界空间风化石材颗粒（中尺石板斑驳 + 细尺裂纹凿痕，远近景均具备真实石材肌理）
+            vec2 stoneUV = surfacePos.xz * 0.115;
+            vec3 sCoarse = texture2D(uStoneGrain, stoneUV).rgb;
+            vec3 sFine = texture2D(uStoneGrain, mat2(1.93, 2.71, -2.71, 1.93) * stoneUV * 1.45).rgb;
+            floorGrain = clamp((sCoarse.r - 0.5) * 1.55 + (sFine.g - 0.5) * 1.45, -0.48, 0.48);
+            floorSpecWear = clamp(sCoarse.b * 0.58 + sFine.b * 0.42, 0.0, 1.0);
 
-            // 识别暖金色泰坦镶边 vs 冷暗石板：金边获得金属光泽，石板保持沉稳厚重与风化微颗粒
-            floorMetal = smoothstep(0.022, 0.34, base.r - base.b) * smoothstep(0.10, 0.42, base.r);
-            float stoneApply = mix(1.0, 0.42, floorMetal);
-            base *= 1.0 + floorGrain * 0.54 * stoneApply * (0.35 + 0.65 * floorNear);
+            // 识别暖金色泰坦/金属镶边 vs 暗黑石板（精准分离金属反光与哑光风化石）
+            floorMetal = smoothstep(0.020, 0.28, base.r - base.b) * smoothstep(0.10, 0.38, base.r);
+            float stoneMask = 1.0 - floorMetal;
 
-            // 适度压深发灰的石板中间调，拉开石材与金属镶边的材质反差，让地面技能更锐利醒目
-            vec3 deeperStone = pow(max(base, vec3(0.0001)), vec3(1.13)) * 0.90;
-            vec3 richGold = base * vec3(1.08, 1.00, 0.88);
-            base = mix(deeperStone, richGold, floorMetal * 0.78);
+            // 轻度同心雕刻石板砖缝（借鉴 bjoc UG()，补足低清 WMO 地板贴图在石板中区的立体砖缝与斜角高光）
+            float fRad = length(surfacePos.xz);
+            float fAng = atan(surfacePos.z, surfacePos.x) / 6.2831853 + 0.5;
+            float ringIdx = floor(fRad / 5.4);
+            float segCnt = max(8.0, floor(ringIdx * 4.5) + 8.0);
+            float rFrac = fract(fRad / 5.4);
+            float aFrac = fract(fAng * segCnt + ringIdx * 0.37);
+            float gR = min(rFrac, 1.0 - rFrac) * 5.4;
+            float gA = min(aFrac, 1.0 - aFrac) * 6.2831853 * max(fRad, 1.5) / segCnt;
+            float seamGap = min(gR, gA);
+            float slabHash = fract(sin(dot(vec2(ringIdx, floor(fAng * segCnt + ringIdx * 0.37)), vec2(127.1, 311.7))) * 43758.5453);
+            floorSeamH = mix(1.0, smoothstep(0.0, 0.16, seamGap) * (0.86 + 0.24 * slabHash), stoneMask * 0.65);
 
-            // 轻度场地外围暗角收敛，聚焦战圈中心
-            float distXZ = length(surfacePos.xz);
-            float radialAO = 1.0 - smoothstep(32.0, 86.0, distXZ) * 0.24;
+            // 石材风化明暗 + 凹缝压黑 + 去除发粉发灰的塑料中间调
+            base *= (0.94 + floorGrain * 0.62 * mix(1.0, 0.28, floorMetal)) * (0.76 + 0.24 * floorSeamH);
+            float gray = dot(base, vec3(0.299, 0.587, 0.114));
+            // 暗石微降饱和、压深阴影层次；暖金微提锻造质感
+            vec3 carvedStone = pow(max(mix(vec3(gray), base, 0.78), vec3(0.0001)), vec3(1.22)) * 0.80;
+            vec3 forgedGold = pow(max(base, vec3(0.0001)), vec3(1.06)) * vec3(1.12, 0.99, 0.80);
+            base = mix(carvedStone, forgedGold, floorMetal * 0.86);
+
+            // 场地外围自然阴影收敛，把视觉重心锚定在战圈
+            float radialAO = 1.0 - smoothstep(30.0, 82.0, fRad) * 0.30;
             base *= radialAO;
             diffuseColor.rgb = base;
             floorLuma = dot(base, vec3(0.299, 0.587, 0.114));
@@ -1946,14 +1968,17 @@ export function applyRealisticArenaFloorShader(material, {
           '#include <roughnessmap_fragment>',
           `#include <roughnessmap_fragment>
           #ifdef USE_MAP
-            roughnessFactor = clamp(0.85 - 0.34 * floorMetal - 0.22 * smoothstep(0.16, 0.64, floorLuma) - 0.14 * floorGrain, 0.28, 0.91);
+            // 磨损石面带细微斜射冷光反差，凹缝与粗石死哑；金属金边低粗糙度反射 IBL 棚拍光
+            float stoneRough = clamp(0.88 - 0.34 * smoothstep(0.32, 0.82, floorSpecWear) - 0.12 * floorGrain + (1.0 - floorSeamH) * 0.18, 0.44, 0.95);
+            float goldRough = clamp(0.34 - 0.10 * floorSpecWear, 0.20, 0.44);
+            roughnessFactor = mix(stoneRough, goldRough, floorMetal);
           #endif`
         )
         .replace(
           '#include <metalnessmap_fragment>',
           `#include <metalnessmap_fragment>
           #ifdef USE_MAP
-            metalnessFactor = clamp(0.07 + 0.44 * floorMetal, 0.06, 0.58);
+            metalnessFactor = clamp(0.04 + 0.68 * floorMetal, 0.03, 0.76);
           #endif`
         )
         .replace(
@@ -1961,13 +1986,14 @@ export function applyRealisticArenaFloorShader(material, {
           `#include <normal_fragment_maps>
           #ifdef USE_MAP
             if (reliefEnabled) {
-              float height = floorLuma * 0.14 + floorGrain * 0.038 * (1.0 - floorMetal * 0.5);
+              // 结合贴图亮度、高频风化石纹与雕刻砖缝生成真实斜角凹凸法线，在侧斜主光下呈现立体浮雕感
+              float height = floorLuma * 0.24 + floorGrain * 0.11 * (1.0 - floorMetal * 0.55) + floorSeamH * 0.14;
               vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition);
               vec3 u = cross(dy, normal), v = cross(normal, dx);
               float det = dot(dx, u);
               vec3 slope = (u * dFdx(height) + v * dFdy(height)) * sign(det) / max(abs(det), 0.00001);
-              float pavingWeight = smoothstep(0.68, 0.96, abs((vec4(normal, 0.0) * viewMatrix).y)) * floorNear;
-              normal = normalize(normal - slope * ((floorNear * 0.26 + pavingWeight * 0.20) / (1.0 + length(slope))));
+              float pavingWeight = smoothstep(0.62, 0.95, abs((vec4(normal, 0.0) * viewMatrix).y));
+              normal = normalize(normal - slope * ((0.38 * floorNear + 0.32 * pavingWeight) / (1.0 + length(slope) * 0.75)));
             }
           #endif`
         )
@@ -2347,6 +2373,194 @@ export function createSoakBeaconMaterial(timeUniform) {
         float aOut = clamp(curtain * soft * soft * uAlpha, 0.0, 0.72);
         vec3 col = mix(uColor, vec3(1.0, 0.97, 0.90), n.g * 0.35);
         gl_FragColor = vec4(col * aOut, aOut);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/**
+ * 贴地虚空裂隙/射线通道贴花（Premultiplied Alpha，彻底替代悬浮塑料荧光管）：
+ * 锯齿状有机扭曲暗墨裂口 + 双侧跳动电弧能量丝缕 + 焦黑地面暗影 + 柔和尖削两端。
+ */
+export function createGroundVoidRayMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xd946ef) },
+      uTime: timeUniform,
+      uLen: { value: 24.0 },
+      uWarn: { value: 0.0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    polygonOffset: true,
+    polygonOffsetFactor: -4,
+    polygonOffsetUnits: -4,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 uColor;
+      uniform float uTime, uLen, uWarn;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float u = vUv.y;
+        float endFade = smoothstep(0.0, 0.085, u) * smoothstep(1.0, 0.915, u);
+        float along = u * max(4.0, uLen) * 0.14;
+
+        // 有机锯齿偏移：让贴地裂隙/射线随噪声自然扭动，彻底告别死板直尺矩形
+        vec3 n1 = texture2D(uSpellTex, vec2(along * 0.72 - uTime * 0.34, vUv.x * 1.4)).rgb;
+        vec3 n2 = texture2D(uSpellTex, vec2(along * 1.65 + uTime * 0.52, vUv.x * 2.4 - uTime * 0.25)).rgb;
+        float jitter = ((n1.r - 0.5) * 0.26 + (n2.g - 0.5) * 0.14) * endFade * mix(1.0, 0.35, uWarn);
+        float x = (vUv.x - 0.5) * 2.0 + jitter;
+        float ax = abs(x);
+
+        // 焦黑石面灼痕 + 深渊暗墨裂口中心（强对比压暗石板，绝不糊白）
+        float scorch = smoothstep(0.96, 0.18, ax + (n1.r - 0.5) * 0.25) * endFade;
+        float riftCore = smoothstep(0.32, 0.04, ax + (n2.r - 0.5) * 0.12) * endFade * (1.0 - uWarn * 0.65);
+
+        // 两条缠绕跳动的锐利法术电弧丝缕 + 灼亮边界导轨
+        float arcA = abs(x - 0.18 * sin(along * 5.2 - uTime * 4.8 + n1.r * 3.0));
+        float arcB = abs(x + 0.18 * cos(along * 6.8 + uTime * 5.6 - n2.r * 3.2));
+        float strandA = exp(-arcA * 18.0) * (0.45 + 0.85 * n2.g);
+        float strandB = exp(-arcB * 22.0) * (0.35 + 0.85 * n1.g);
+        float edgeRail = smoothstep(0.82, 0.62, ax) * smoothstep(0.42, 0.66, ax) * (0.45 + 0.55 * n1.g);
+        float sparks = n2.b * smoothstep(0.88, 0.15, ax) * endFade;
+
+        vec3 darkInk = mix(vec3(0.010, 0.005, 0.022), uColor * 0.12, 0.30);
+        vec3 richCol = uColor * 1.15;
+        vec3 hotCol = mix(uColor * 1.45, vec3(1.0, 0.96, 0.90), 0.58);
+
+        float shadowA = clamp((scorch * (0.58 - 0.25 * uWarn) + riftCore * 0.68), 0.0, 0.88);
+        vec3 premul = darkInk * shadowA;
+        vec3 glow = richCol * ((strandA * 0.72 + strandB * 0.58) * (1.0 - 0.45 * uWarn) + edgeRail * (0.55 + 0.35 * uWarn) + sparks * 0.65);
+        glow += hotCol * (pow(strandA, 2.2) * 0.78 + pow(strandB, 2.2) * 0.55) * (1.0 - 0.55 * uWarn);
+        glow *= endFade;
+
+        float outA = clamp(shadowA + (strandA * 0.48 + strandB * 0.36 + edgeRail * 0.42) * endFade, 0.0, 0.94);
+        gl_FragColor = vec4(premul + glow, outA);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/**
+ * 贴地裂隙上方升腾的薄雾能量气帘（柔和向上羽化消散，赋予地面射线 3D 体积感却无任何硬管轮廓）。
+ */
+export function createGroundRayMistMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xd946ef) },
+      uTime: timeUniform,
+      uLen: { value: 24.0 },
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 uColor;
+      uniform float uTime, uLen;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float endFade = smoothstep(0.0, 0.12, vUv.x) * smoothstep(1.0, 0.88, vUv.x);
+        float hFade = pow(max(0.0, 1.0 - vUv.y), 2.35) * smoothstep(0.0, 0.14, vUv.y);
+        float along = vUv.x * max(4.0, uLen) * 0.16;
+        vec3 n1 = texture2D(uSpellTex, vec2(along, vUv.y * 1.3 - uTime * 0.65)).rgb;
+        vec3 n2 = texture2D(uSpellTex, vec2(along * 1.9 + 0.3, vUv.y * 2.1 - uTime * 1.05)).rgb;
+        float wisp = clamp(n1.r * n2.g * 2.1 + n2.b * 0.45, 0.0, 1.0);
+        float aOut = clamp(endFade * hFade * (0.14 + 0.62 * wisp) * 0.58, 0.0, 0.48);
+        vec3 col = mix(uColor, vec3(1.0, 0.94, 1.0), n2.g * 0.32);
+        gl_FragColor = vec4(col * aOut, aOut);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/**
+ * 空中能量流束 / 单位连线飘带着色器（多段波动丝带 + 暗墨能量鞘 + 双螺旋电弧丝，彻底告别圆柱塑料棒与死白内核）。
+ */
+export function createEnergyRibbonBeamMaterial(timeUniform) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xd946ef) },
+      uTime: timeUniform,
+      uLen: { value: 18.0 },
+      uMode: { value: 0.0 }, // 0 = 爆发激光, 1 = 单位连线/预警丝
+      uSpellTex: { value: createSpellNoiseTexture() },
+    },
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.CustomBlending,
+    blendEquation: THREE.AddEquation,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    vertexShader: `
+      varying vec2 vUv;
+      uniform float uTime, uLen, uMode;
+      void main() {
+        vUv = uv;
+        vec3 p = position;
+        float u = uv.y;
+        float arch = sin(u * 3.14159265);
+        float amp = mix(0.22, 0.12, uMode) * arch;
+        float wave = sin(u * max(6.0, uLen * 0.55) - uTime * 8.5) * amp;
+        p.x += wave;
+        p.y += cos(u * max(5.0, uLen * 0.42) + uTime * 6.5) * amp * 0.65;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 vUv;
+      uniform vec3 uColor;
+      uniform float uTime, uLen, uMode;
+      uniform sampler2D uSpellTex;
+      void main() {
+        float u = vUv.y;
+        float endFade = smoothstep(0.0, 0.075, u) * smoothstep(1.0, 0.925, u);
+        float x = (vUv.x - 0.5) * 2.0;
+        float ax = abs(x);
+        float along = u * max(4.0, uLen) * 0.18;
+
+        vec3 s1 = texture2D(uSpellTex, vec2(along - uTime * 1.15, vUv.x * 1.6)).rgb;
+        vec3 s2 = texture2D(uSpellTex, vec2(along * 1.75 - uTime * 1.85, vUv.x * 2.4 + 0.4)).rgb;
+
+        // 双螺旋纠缠细亮丝 + 细腻中轴脉动，完全不出现整根死白光棒
+        float helixA = abs(x - 0.34 * sin(along * 6.5 - uTime * 7.5 + s1.r * 2.2));
+        float helixB = abs(x + 0.34 * sin(along * 6.5 - uTime * 7.5 + 1.57 + s2.r * 2.2));
+        float threadA = exp(-helixA * 14.0) * (0.55 + 0.85 * s1.g);
+        float threadB = exp(-helixB * 16.0) * (0.45 + 0.85 * s2.g);
+        float spine = exp(-ax * ax * mix(18.0, 32.0, uMode)) * (0.52 + 0.48 * s2.r);
+        float sheath = smoothstep(1.0, 0.12, ax) * (0.35 + 0.65 * s1.r);
+
+        vec3 darkInk = mix(vec3(0.014, 0.006, 0.032), uColor * 0.18, 0.40);
+        vec3 hotCol = mix(uColor * 1.45, vec3(1.0, 0.97, 0.92), 0.52);
+
+        float darkA = sheath * mix(0.56, 0.34, uMode) * endFade;
+        vec3 premul = darkInk * darkA;
+        vec3 glow = uColor * (sheath * 0.34 + (threadA * 0.85 + threadB * 0.72) + spine * 0.55);
+        glow += hotCol * (pow(threadA, 2.0) * 0.68 + pow(threadB, 2.0) * 0.52 + spine * 0.48);
+        glow *= mix(1.0, 0.78, uMode) * endFade;
+
+        float outA = clamp(darkA + (threadA * 0.52 + threadB * 0.44 + spine * 0.48) * endFade, 0.0, 0.92);
+        gl_FragColor = vec4(premul + glow, outA);
         #include <colorspace_fragment>
       }`,
   });

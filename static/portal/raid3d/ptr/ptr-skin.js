@@ -18,7 +18,10 @@ import {
   createWowZoneDecalMaterial,
   upgradeSharedZoneDecalShader,
   createSoakBeaconMaterial,
-} from './visual-fx.js?v=6';
+  createGroundVoidRayMaterial,
+  createGroundRayMistMaterial,
+  createEnergyRibbonBeamMaterial,
+} from './visual-fx.js?v=7';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -67,25 +70,25 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform) {
   const skyDome = createCosmicSkyDome(bossKey, cfg, timeUniform);
   root.add(skyDome.mesh);
 
-  // 高对比主辅光：降低环境光泛白，让暗部有纵深、亮部有立体高光。
-  const hemiSky = new THREE.Color(0xdce6ff).lerp(accent, 0.22);
-  const hemiGround = haze.clone().multiplyScalar(0.42).lerp(new THREE.Color(0x1f192b), 0.55);
-  const ambient = new THREE.HemisphereLight(hemiSky, hemiGround, 0.96);
+  // 戏剧化侧斜主光 + 克制冷暗环境光：让石板砖缝、风化微孔与泰坦金边在侧斜光下真正吃出高光与立体阴影
+  const hemiSky = new THREE.Color(0xc4d4f2).lerp(accent, 0.24);
+  const hemiGround = haze.clone().multiplyScalar(0.32).lerp(new THREE.Color(0x120d1d), 0.65);
+  const ambient = new THREE.HemisphereLight(hemiSky, hemiGround, 0.50);
 
-  const key = new THREE.DirectionalLight(0xfff1d8, 3.28);
-  key.position.set(-46, 86, 52);
+  const key = new THREE.DirectionalLight(0xffe9c4, 3.65);
+  key.position.set(-60, 44, 48);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
   Object.assign(key.shadow.camera, { left: -46, right: 46, top: 46, bottom: -46, near: 10, far: 210 });
   key.shadow.bias = -0.00055;
   key.shadow.normalBias = 0.055;
 
-  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xc9e4ff), 0.45), 1.62);
-  rim.position.set(44, 26, -52);
+  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xbcdfff), 0.42), 1.98);
+  rim.position.set(52, 22, -48);
 
-  // 场心环境氛围点光 + 首领施法爆发动态点光
-  const centerFill = new THREE.PointLight(accent, 52, 82, 1.55);
-  centerFill.position.set(0, 7.5, 0);
+  // 克制场心氛围点光 + 首领施法爆发动态点光（不泛白冲淡石板凹凸对比）
+  const centerFill = new THREE.PointLight(accent, 24, 72, 1.65);
+  centerFill.position.set(0, 6.5, 0);
   const spellLight = new THREE.PointLight(accent, 0, 56, 1.55);
   spellLight.position.set(0, 6.0, 0);
 
@@ -129,7 +132,7 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform) {
       skyDome.sync(camera);
       if (bossPos) {
         key.target.position.set(bossPos.x * 0.45, 0, bossPos.z * 0.45);
-        key.position.set(bossPos.x * 0.45 - 46, 86, bossPos.z * 0.45 + 52);
+        key.position.set(bossPos.x * 0.45 - 60, 44, bossPos.z * 0.45 + 48);
         key.target.updateMatrixWorld();
       }
     },
@@ -147,7 +150,7 @@ function inlayDarkMask(material, stoneTex, inlay) {
   stoneTex.wrapS = stoneTex.wrapT = THREE.RepeatWrapping;
   const original = material.onBeforeCompile;
   const key = material.customProgramCacheKey();
-  const tint = new THREE.Color(inlay.tint || 0xffffff);
+  const tint = new THREE.Color(inlay.tint || 0xffffff).multiplyScalar(0.72);
   material.customProgramCacheKey = () => key + ':ptr-inlay';
   material.onBeforeCompile = (shader, renderer) => {
     original.call(material, shader, renderer);
@@ -1767,26 +1770,59 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
     return { mesh, mat };
   });
 
-  // 3) 暴雪级螺旋光束 / 激光 / 连线 池（最多 12 条）
-  const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 16, 1, true);
-  beamGeo.rotateX(Math.PI / 2);
-  beamGeo.translate(0, 0, 0.5);
+  // 3) 贴地虚空裂隙/射线池（groundRayPool：锯齿贴地暗墨裂口 + 升腾薄雾气帘，彻底告别地面悬浮塑料管）
+  const groundRayGeo = new THREE.PlaneGeometry(1, 1, 1, 24).rotateX(-Math.PI / 2);
+  groundRayGeo.translate(0, 0, 0.5);
+  const groundMistGeo = new THREE.PlaneGeometry(1, 1, 24, 1);
+  groundMistGeo.rotateY(Math.PI / 2);
+  groundMistGeo.translate(0, 0.5, 0.5);
+  const groundRayPool = Array.from({ length: 12 }, () => {
+    const g = new THREE.Group();
+    const rayMat = createGroundVoidRayMaterial(vfxTime);
+    const mistMat = createGroundRayMistMaterial(vfxTime);
+    const decal = new THREE.Mesh(groundRayGeo, rayMat);
+    decal.position.y = 0.145;
+    decal.renderOrder = 4;
+    const mistA = new THREE.Mesh(groundMistGeo, mistMat);
+    mistA.position.y = 0.12;
+    mistA.renderOrder = 5;
+    const mistB = new THREE.Mesh(groundMistGeo, mistMat);
+    mistB.position.y = 0.12;
+    mistB.rotation.z = 0.22;
+    mistB.renderOrder = 5;
+    const startGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    const endGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.42, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    g.add(decal, mistA, mistB, startGlow, endGlow);
+    g.visible = false;
+    root.add(g);
+    return { g, decal, rayMat, mistA, mistB, mistMat, startGlow, endGlow };
+  });
+
+  // 3b) 空中波动丝带能量束 / 单位连线池（双正交多段波动丝带，彻底移除刚性圆柱管与死白光棒）
+  const ribbonGeoH = new THREE.PlaneGeometry(1, 1, 1, 28).rotateX(-Math.PI / 2);
+  ribbonGeoH.translate(0, 0, 0.5);
+  const ribbonGeoV = new THREE.PlaneGeometry(1, 1, 1, 28).rotateX(-Math.PI / 2).rotateZ(Math.PI / 2);
+  ribbonGeoV.translate(0, 0, 0.5);
   const beamPool = Array.from({ length: 12 }, () => {
     const g = new THREE.Group();
-    const coreMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
-    });
-    const outerMat = createWowBeamMaterial(vfxTime);
-    const core = new THREE.Mesh(beamGeo, coreMat);
-    const outer = new THREE.Mesh(beamGeo, outerMat);
-    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.72, blending: THREE.AdditiveBlending, depthWrite: false,
+    const ribbonMat = createEnergyRibbonBeamMaterial(vfxTime);
+    const ribH = new THREE.Mesh(ribbonGeoH, ribbonMat);
+    const ribV = new THREE.Mesh(ribbonGeoV, ribbonMat);
+    const startGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.52, blending: THREE.AdditiveBlending, depthWrite: false,
     }));
-    g.add(outer, core, glow);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0xc084fc, transparent: true, opacity: 0.58, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    g.add(ribH, ribV, startGlow, glow);
     g.visible = false;
     g.renderOrder = 6;
     root.add(g);
-    return { g, core, coreMat, outer, outerMat, glow };
+    return { g, ribH, ribV, ribbonMat, startGlow, glow };
   });
 
   // 4) 飞行投射物（艾泽里特结晶 / 碎裂水晶 / 天降陨石 / 宇宙星体与虚空宝珠）池（最多 12 颗）
@@ -2085,6 +2121,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
       for (const sb of soakBeaconPool) sb.mesh.visible = false;
       for (const f of fissurePool) f.mesh.visible = false;
       for (const c of conePool) c.mesh.visible = false;
+      for (const gr of groundRayPool) gr.g.visible = false;
       for (const b of beamPool) b.g.visible = false;
       for (const o of orbPool) o.g.visible = false;
       for (const c of crystalProps) c.visible = false;
@@ -2103,7 +2140,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
       if (!slotMeta) return;
 
       const tSec = vfxTime.value;
-      let zi = 0, sbi = 0, fi = 0, ci = 0, bi = 0, oi = 0;
+      let zi = 0, sbi = 0, fi = 0, ci = 0, gri = 0, bi = 0, oi = 0;
 
       // A) 地面区域 & 熔岩地裂（精准映射暴雪 11 类法阵语义，分摊圈额外升起 3D 垂直光幕）
       for (const item of slotMeta.demoZones || []) {
@@ -2177,7 +2214,40 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         c.mat.uniforms.alpha.value = fade;
       }
 
-      // D) 螺旋激光 / 引导射线 / 连线（精炼核心与暗墨螺旋鞘层，杜绝荧光棒死白）
+      // D) 贴地虚空裂隙射线 + 空中波动丝带激光 / 单位连线
+      const placeGroundRay = (x0, z0, x1, z1, width, colorHex, isWarn) => {
+        if (gri >= groundRayPool.length) return;
+        const dx = x1 - x0, dz = z1 - z0;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.25) return;
+        const gr = groundRayPool[gri++];
+        gr.g.visible = true;
+        gr.g.position.set(x0, 0, z0);
+        gr.g.rotation.set(0, Math.atan2(dx, dz), 0);
+        const w = clamp(width * 3.1, 1.35, 5.2);
+        gr.decal.scale.set(w, 1, len);
+        gr.rayMat.uniforms.uColor.value.setHex(colorHex);
+        gr.rayMat.uniforms.uLen.value = len;
+        gr.rayMat.uniforms.uWarn.value = isWarn ? 1.0 : 0.0;
+        const mistH = isWarn ? 0.0 : clamp(width * 2.2, 1.15, 2.6);
+        gr.mistA.visible = gr.mistB.visible = !isWarn;
+        if (!isWarn) {
+          gr.mistA.scale.set(1, mistH, len);
+          gr.mistB.scale.set(1, mistH * 0.85, len);
+          gr.mistMat.uniforms.uColor.value.setHex(colorHex);
+          gr.mistMat.uniforms.uLen.value = len;
+        }
+        gr.startGlow.position.set(0, 0.35, 0.4);
+        gr.endGlow.position.set(0, 0.35, Math.max(0.4, len - 0.4));
+        const gs = clamp(width * 2.4, 1.4, 3.8);
+        gr.startGlow.scale.setScalar(gs);
+        gr.endGlow.scale.setScalar(gs);
+        gr.startGlow.material.color.setHex(colorHex);
+        gr.endGlow.material.color.setHex(colorHex);
+        gr.startGlow.material.opacity = isWarn ? 0.22 : 0.45;
+        gr.endGlow.material.opacity = isWarn ? 0.22 : 0.45;
+      };
+
       const placeBeam = (x0, z0, x1, z1, width, colorHex, yH, isWarn) => {
         if (bi >= beamPool.length) return;
         const dx = x1 - x0, dz = z1 - z0;
@@ -2187,16 +2257,18 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         b.g.visible = true;
         b.g.position.set(x0, yH, z0);
         b.g.rotation.set(0, Math.atan2(dx, dz), 0);
-        const coreW = width * (isWarn ? 0.09 : 0.16);
-        const outerW = width * (isWarn ? 0.42 : 0.78);
-        b.core.scale.set(coreW, coreW, len);
-        b.outer.scale.set(outerW, outerW, len);
-        b.coreMat.color.setHex(colorHex).lerp(new THREE.Color(0xffffff), isWarn ? 0.25 : 0.48);
-        b.coreMat.opacity = isWarn ? 0.36 : 0.72;
-        b.outerMat.uniforms.uColor.value.setHex(colorHex);
-        b.outerMat.uniforms.uMode.value = isWarn ? 1.0 : 0.0;
+        const w = clamp(width * (isWarn ? 1.05 : 1.75), 0.38, 2.8);
+        b.ribH.scale.set(w, 1, len);
+        b.ribV.scale.set(w, 1, len);
+        b.ribbonMat.uniforms.uColor.value.setHex(colorHex);
+        b.ribbonMat.uniforms.uLen.value = len;
+        b.ribbonMat.uniforms.uMode.value = isWarn ? 1.0 : 0.0;
+        b.startGlow.position.set(0, 0, 0.15);
+        b.startGlow.scale.setScalar(clamp(width * (isWarn ? 1.5 : 2.6), 0.9, 3.4));
+        b.startGlow.material.color.setHex(colorHex);
+        b.startGlow.material.opacity = isWarn ? 0.32 : 0.56;
         b.glow.position.set(0, 0, len);
-        b.glow.scale.setScalar(width * (isWarn ? 2.2 : 3.6));
+        b.glow.scale.setScalar(clamp(width * (isWarn ? 1.8 : 3.2), 1.0, 4.2));
         b.glow.material.color.setHex(colorHex);
         b.glow.material.opacity = isWarn ? 0.35 : 0.62;
       };
@@ -2211,6 +2283,7 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
           if (tp && !tp.stale) { x1 = tp.x; z1 = tp.z; }
         }
         const col = isFire ? (item.color ?? 0xc084fc) : (isLocked ? 0xfbbf24 : (item.warnColor ?? 0x60d5ff));
+        placeGroundRay(item.x0, item.z0, x1, z1, item.width ?? 0.62, col, !isFire);
         placeBeam(item.x0, item.z0, x1, z1, item.width ?? 0.62, col, item.y ?? 1.85, !isFire);
       }
 
@@ -2219,7 +2292,14 @@ function createGenericDemoVfx(D, glowTex, vfxTime, ghostGltf, getAddGltf = null)
         const p0 = resolveEndpoint(ln.p0, poses);
         const p1 = resolveEndpoint(ln.p1, poses);
         if (!p0 || !p1) continue;
-        placeBeam(p0.x, p0.z, p1.x, p1.z, ln.width ?? 0.32, ln.color ?? 0x60d5ff, ln.y ?? 1.35, false);
+        const isUnitTether = ln.p0?.uid != null || ln.p1?.uid != null;
+        const col = ln.color ?? 0x60d5ff;
+        if (isUnitTether) {
+          placeBeam(p0.x, p0.z, p1.x, p1.z, ln.width ?? 0.32, col, ln.y ?? 1.35, true);
+        } else {
+          // 静态地面裂隙带/地面射线：紧贴雕刻石板渲染锯齿暗墨虚空裂隙与升腾气帘，绝不浮空成塑料管
+          placeGroundRay(p0.x, p0.z, p1.x, p1.z, ln.width ?? 0.48, col, false);
+        }
       }
 
       // E) 飞行投射物
@@ -3227,7 +3307,7 @@ export async function attachPtrReal3dSkin({
       o.material.color.set(cfg.stone || 0xdce4ee).lerp(neutral, 0.24);
       o.material.roughness = 0.72;
       o.material.metalness = 0.18;
-      o.material.envMapIntensity = 0.88;
+      o.material.envMapIntensity = 1.08;
       tuneMat(o.material);
       if (inlay && texIndex !== undefined) {
         if (texIndex === inlay.stone && o.material.map) inlayStoneTex = o.material.map;

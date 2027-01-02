@@ -16,12 +16,12 @@ import {
 import {
   attachPtrReal3dSkin,
   supportsReal3d
-} from './ptr-skin.js?v=23';
+} from './ptr-skin.js?v=24';
 import {
   createHdrBloomComposer,
   createAdaptiveQuality,
   createCombatAudioEngine
-} from './visual-fx.js?v=6';
+} from './visual-fx.js?v=7';
 
 const jobs = ['坦克', '近战', '远程', '治疗'];
 const saved = new Map();

@@ -704,7 +704,7 @@
     const currentDrill = drill = {controller, node, role, run, source};
     syncModeButtons();
     try {
-      const module = await import(new URL('ptr/practice.js?v=15', new URL(host.dataset.module, location.href)));
+      const module = await import(new URL('ptr/practice.js?v=16', new URL(host.dataset.module, location.href)));
       if (controller.signal.aborted) return;
       currentDrill.select = await module.mount(node, boss, current.journalDifficulty, idx, (i, job, goal, changing = false) => {
         if (changing) {
@@ -837,7 +837,7 @@
       else modules.push('encounter-director.js?v=live29', 'lesson-plans.js?v=live28');
     }
     if (style === 'real3d') {
-      modules.push('wow3d-skin.js?v=live35', 'GLTFLoader.js', 'SkeletonUtils.js');
+      modules.push('wow3d-skin.js?v=live36', 'GLTFLoader.js', 'SkeletonUtils.js');
       import(sceneModule('models.js?v=live30')).then(({warmModels}) =>
         warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
     }
@@ -944,7 +944,7 @@
           import(sceneModule('models.js?v=live30')).then(({ warmModels }) =>
             warmModels(boss.k, raid3dAssetMap, host.dataset.assets, owner.controller.signal)).catch(() => {});
         }
-        const { mount } = await import(sceneModule('ptr/viewer.js?v=31'));
+        const { mount } = await import(sceneModule('ptr/viewer.js?v=32'));
         if (owner !== preparing) return;
         host.style.visibility = 'hidden';
         host.hidden = false;
@@ -1022,7 +1022,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics39') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics40') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
@@ -1448,7 +1448,7 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live35', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live36', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const variant = activeVariant();
       const blob = await exportMovie({

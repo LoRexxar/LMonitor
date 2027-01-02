@@ -13,7 +13,7 @@ import {
   createStoneMicroGrainTexture,
   applyRealisticArenaFloorShader,
   upgradeSharedZoneDecalShader,
-} from './ptr/visual-fx.js?v=6';
+} from './ptr/visual-fx.js?v=7';
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const wrapAngle = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -38,12 +38,12 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform, useSkyD
   const skyDome = useSkyDome ? createCosmicSkyDome(bossKey, cfg, timeUniform) : null;
   if (skyDome) root.add(skyDome.mesh);
 
-  const hemiSky = new THREE.Color(0xdce8f4).lerp(accent, 0.22);
-  const hemiGround = haze.clone().multiplyScalar(0.45).lerp(new THREE.Color(0x16201e), 0.52);
-  const ambient = new THREE.HemisphereLight(hemiSky, hemiGround, 1.04);
+  const hemiSky = new THREE.Color(0xc4d8f0).lerp(accent, 0.22);
+  const hemiGround = haze.clone().multiplyScalar(0.32).lerp(new THREE.Color(0x0f1816), 0.62);
+  const ambient = new THREE.HemisphereLight(hemiSky, hemiGround, 0.54);
 
-  const key = new THREE.DirectionalLight(0xfff1dc, 3.24);
-  key.position.set(-48, 92, 54);
+  const key = new THREE.DirectionalLight(0xffeacc, 3.60);
+  key.position.set(-60, 46, 50);
   key.castShadow = useSkyDome;
   if (useSkyDome) {
     key.shadow.mapSize.set(2048, 2048);
@@ -52,8 +52,8 @@ function sceneLighting(scene, root, renderer, bossKey, cfg, timeUniform, useSkyD
     key.shadow.normalBias = 0.055;
   }
 
-  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xc9e4ff), 0.55), 1.52);
-  rim.position.set(42, 24, -48);
+  const rim = new THREE.DirectionalLight(accent.clone().lerp(new THREE.Color(0xbce0ff), 0.48), 1.92);
+  rim.position.set(50, 22, -48);
   root.add(ambient, key, key.target, rim);
 
   let shadowsActive = useSkyDome;
@@ -625,7 +625,7 @@ export async function attachReal3dSkin(engine, scanned, {
       o.material.color.set(cfg.stone).lerp(neutral, 0.26);
       o.material.roughness = 0.76;
       o.material.metalness = 0.14;
-      if ('envMapIntensity' in o.material) o.material.envMapIntensity = 0.82;
+      if ('envMapIntensity' in o.material) o.material.envMapIntensity = 1.04;
       tuneMat(o.material);
       const index = arena.parser.associations.get(o.material.map)?.textures;
       if (cfg.moss !== undefined && index === cfg.moss) {
