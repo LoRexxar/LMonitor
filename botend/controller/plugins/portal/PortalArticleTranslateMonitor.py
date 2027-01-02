@@ -13,9 +13,10 @@ from django.db.models import Q
 from django.db.models.functions import Substr
 from django.utils import timezone
 
+from botend.services.wowhead_source import check_blocks
 from botend.controller.BaseScan import BaseScan
 from botend.models import WowArticle
-from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, plain_text_to_blocks
+from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
 from botend.services.article_image_service import upload_article_images_in_blocks
 from botend.services.article_translation_service import _title_needs_retranslation, build_translation_service
 from utils.log import logger
@@ -105,6 +106,8 @@ class PortalArticleTranslateMonitor(BaseScan):
                         reference_text=article.content or article.description or "",
                         reference_title=article.title or "",
                     )
+                    if blocks and article.source == "wowhead":
+                        check_blocks(blocks, loads_blocks(article.content_blocks), fetching=True)
                     content = blocks_to_plain_text(blocks)
                     if not content:
                         # _fetch_content_blocks already tries structured and
@@ -213,6 +216,8 @@ class PortalArticleTranslateMonitor(BaseScan):
         if repair_diagnostics is not None:
             blocks = self.translation_service.repair_missing_blocks(draft, diagnostics=repair_diagnostics)
             if blocks:
+                if draft.source == "wowhead":
+                    check_blocks(blocks, loads_blocks(draft.content_blocks))
                 draft.content_blocks_cn = dumps_blocks(blocks)
             bluepost = draft.source == 'blizzard_tracker'
             if _title_needs_retranslation(draft.title or '', draft.title_cn or '', bluepost=bluepost):
@@ -253,7 +258,10 @@ class PortalArticleTranslateMonitor(BaseScan):
             if not html_text:
                 return []
 
-            blocks = extract_structured_article(html_text, base_url=url, source=source, req=self.req)
+            blocks = extract_structured_article(html_text, base_url=url, source=source, req=self.req,
+                                                **({"archive_source": True} if source == "wowhead" else {}))
+            if source == "wowhead":
+                check_blocks(blocks, fetching=True)
             if blocks:
                 uploaded = upload_article_images_in_blocks(
                     blocks,
@@ -261,6 +269,8 @@ class PortalArticleTranslateMonitor(BaseScan):
                     article_url=url,
                     source=source,
                 )
+                if source == "wowhead":
+                    check_blocks(uploaded or blocks, blocks)
                 blocks = uploaded or blocks
                 if article_blocks_match_reference(blocks, reference_text=reference_text, reference_title=reference_title):
                     return blocks
@@ -278,8 +288,6 @@ class PortalArticleTranslateMonitor(BaseScan):
             content = None
             if source == 'blizzard_tracker':
                 content = self._extract_blizzard_content(soup)
-            elif source == 'wowhead':
-                content = self._extract_wowhead_content(soup)
             else:
                 content = self._extract_generic_content(soup)
 

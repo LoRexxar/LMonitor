@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 from django.conf import settings
 
 from core.glm import GLMClient
+from botend.services.wowhead_source import check_blocks
 from botend.services.article_content_service import (
     INLINE_MARK, _has_english_prose,
     apply_html_block_translations, article_blocks_match_reference, blocks_to_plain_text, dumps_blocks,
@@ -1130,6 +1131,8 @@ class ArticleTranslationService:
                         new_blocks = self.translate_content_blocks(blocks, previous_blocks=previous_blocks, **options)
                     else:
                         new_blocks = self.translate_content_blocks(blocks, **options)
+                    if new_blocks and getattr(article, "source", "") == "wowhead":
+                        check_blocks(new_blocks, blocks)
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):
                         logger.warning(
                             f"[{logger_prefix}] skip polluted content blocks translation for article_id={article_id} url={url}; engine_error={self.last_error}"
@@ -1165,6 +1168,8 @@ class ArticleTranslationService:
                                                                glossary=glossary)
                         if recovered:
                             new_blocks = recovered
+                    if new_blocks and getattr(article, "source", "") == "wowhead":
+                        check_blocks(new_blocks, blocks)
                     if new_blocks and self._blocks_look_polluted(blocks, new_blocks):
                         logger.warning(
                             f"[{logger_prefix}] skip polluted content blocks translation for article_id={article_id} url={url}; engine_error={self.last_error}"

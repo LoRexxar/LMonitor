@@ -19,11 +19,12 @@ from hashlib import sha1
 from urllib.parse import urlparse
 import DrissionPage
 from utils.log import logger
+from botend.services.wowhead_source import check_blocks
 from botend.controller.BaseScan import BaseScan
 from botend.interface.xxxbot import xxxbotInterface
 from botend.services.article_image_service import _is_managed_article_image_url, upload_article_images_in_blocks
 from botend.services.article_translation_service import build_translation_service
-from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks, plain_text_to_blocks
+from botend.services.article_content_service import article_blocks_match_reference, blocks_to_plain_text, dumps_blocks, extract_structured_article, loads_blocks
 
 from botend.models import WowArticle
 from datetime import datetime
@@ -288,6 +289,7 @@ class wowheadMonitor(BaseScan):
                             if needs_image_upload and not needs_image_blocks:
                                 uploaded_blocks = self._upload_article_images(existing_blocks, article_url=post_link)
                                 if uploaded_blocks != existing_blocks:
+                                    check_blocks(uploaded_blocks, existing_blocks)
                                     wa.content_blocks = dumps_blocks(uploaded_blocks)
                                     update_fields.append("content_blocks")
                                     existing_blocks = uploaded_blocks
@@ -295,6 +297,7 @@ class wowheadMonitor(BaseScan):
                             if needs_image_upload_cn:
                                 uploaded_blocks_cn = self._upload_article_images(existing_blocks_cn, article_url=post_link)
                                 if uploaded_blocks_cn != existing_blocks_cn:
+                                    check_blocks(uploaded_blocks_cn, existing_blocks_cn)
                                     wa.content_blocks_cn = dumps_blocks(uploaded_blocks_cn)
                                     update_fields.append("content_blocks_cn")
                             if update_fields:
@@ -314,6 +317,7 @@ class wowheadMonitor(BaseScan):
                             truncated = any(old != candidate and old.startswith(candidate)
                                             for old in (' '.join(raw.split()) for raw in old_bodies))
                             if body and not truncated:
+                                check_blocks(blocks, existing_blocks, fetching=True)
                                 update_fields = []
                                 if body != wa.content:
                                     wa.content, wa.content_cn = body, ''
@@ -336,7 +340,7 @@ class wowheadMonitor(BaseScan):
                             post_link,
                             self._request_debug_context(),
                         ))
-                        self._record_post_error("empty article body: {}".format(post_link))
+                        self._record_post_error(f"empty article body: {post_link} {getattr(self, 'body_rejection', '')}")
                         continue
                     obj = WowArticle(
                         title="[{}]{}".format(post_type, post_title),
@@ -631,42 +635,35 @@ class wowheadMonitor(BaseScan):
 
     def _fetch_article_blocks(self, url, cookies="", reference_text="", reference_title="", allow_plain_fallback=True):
         try:
+            self.body_rejection = ""
             html_text = self._fetch_article_html(url, cookies=cookies)
             if not html_text:
-                return []
-            blocks = extract_structured_article(html_text, base_url=url, source="wowhead", req=self.req)
-            if blocks:
-                uploaded_blocks = upload_article_images_in_blocks(
-                    blocks,
-                    req=self.req,
-                    article_url=url,
-                    source="wowhead",
-                )
-                candidate_blocks = uploaded_blocks or blocks
-                if (
-                    article_blocks_match_reference(candidate_blocks, reference_text=reference_text, reference_title=reference_title)
-                    or self._html_matches_article_title(html_text, reference_title)
-                ):
-                    candidate_text = blocks_to_plain_text(candidate_blocks)
-                    if reference_text and len(candidate_text) < max(80, int(len(reference_text) * 0.6)):
-                        logger.warning("[wowheadMonitor] Skip short article blocks for {}: candidate={} reference={}".format(url, len(candidate_text), len(reference_text)))
-                        return []
-                    return candidate_blocks
-                logger.warning("[wowheadMonitor] Skip unsafe article blocks for {}".format(url))
-                return []
-            if not allow_plain_fallback:
-                return []
-            logger.warning("[wowheadMonitor] Structured extraction empty, falling back to plain text url={} html_len={}".format(url, len(html_text)))
-            body = self._extract_body_from_html(html_text)
-            fallback_blocks = plain_text_to_blocks(body)
-            if fallback_blocks and (
-                article_blocks_match_reference(fallback_blocks, reference_text=reference_text, reference_title=reference_title)
+                raise ValueError("未取得可用正文容器或标记")
+            blocks = extract_structured_article(html_text, base_url=url, source="wowhead", req=self.req, archive_source=True)
+            check_blocks(blocks, fetching=True)
+            uploaded_blocks = upload_article_images_in_blocks(
+                blocks,
+                req=self.req,
+                article_url=url,
+                source="wowhead",
+            )
+            candidate_blocks = uploaded_blocks or blocks
+            check_blocks(candidate_blocks, blocks)
+            if (
+                article_blocks_match_reference(candidate_blocks, reference_text=reference_text, reference_title=reference_title)
                 or self._html_matches_article_title(html_text, reference_title)
             ):
-                return fallback_blocks
-            return []
-        except Exception:
-            return []
+                candidate_text = blocks_to_plain_text(candidate_blocks)
+                if reference_text and len(candidate_text) < max(80, int(len(reference_text) * 0.6)):
+                    raise ValueError(f"候选正文过短 {len(candidate_text)}/{len(reference_text)}")
+                return candidate_blocks
+            raise ValueError("正文与标题或摘要不符")
+        except ValueError as exc:
+            self.body_rejection = str(exc)
+        except Exception as exc:
+            self.body_rejection = type(exc).__name__
+        logger.warning(f"[wowheadMonitor] 拒绝正文 {self.body_rejection}")
+        return []
 
     def _html_matches_article_title(self, html_text, reference_title=""):
         title = (reference_title or "").strip()
@@ -830,6 +827,10 @@ class wowheadMonitor(BaseScan):
             return False
         lowered = text.lower()
         markers = ("news-post-content", "article-content", 'id="blog-post"', "id='blog-post'", 'id="news-post"', "id='news-post'")
+        if "WH.markup.printHtml" in text:
+            from botend.services.wowhead_bbcode_renderer import extract_wowhead_print_html_calls
+            if any(call["markup"].strip() for call in extract_wowhead_print_html_calls(text)):
+                return True
         if not any(marker in lowered for marker in markers):
             return False
         try:
@@ -838,7 +839,7 @@ class wowheadMonitor(BaseScan):
             nodes = soup.select(".news-post-content, .article-content, #blog-post .text, #news-post .text")
             return any(len(node.get_text(" ", strip=True)) >= 80 for node in nodes)
         except Exception:
-            return True
+            return False
 
     def _fetch_article_html(self, url, cookies=""):
         try:
@@ -862,7 +863,7 @@ class wowheadMonitor(BaseScan):
                     if driver and hasattr(driver, 'html'):
                         for _ in range(8):
                             html_text = (getattr(driver, 'html', '') or '').strip()
-                            if self._is_valid_article_html(html_text) and len(self._extract_body_from_html(html_text)) >= 80:
+                            if self._is_valid_article_html(html_text):
                                 break
                             time.sleep(0.8)
                         if html_text and not self._is_valid_article_html(html_text):

@@ -5,6 +5,7 @@ from collections import Counter
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
+from botend.services.wowhead_source import check_blocks
 from botend.models import WowArticle
 from botend.services.article_content_service import (
     blocks_to_plain_text, dumps_blocks, loads_blocks, normalize_wowhead_html_fragment,
@@ -99,12 +100,15 @@ class Command(BaseCommand):
             if task is not None:
                 req.set_current_task(task)
             monitor = wowheadMonitor(req, task)
-            return monitor._fetch_article_blocks(
+            fetched = monitor._fetch_article_blocks(
                 article.url or "",
                 reference_text=article.content or article.description or "",
                 reference_title=article.title or "",
                 allow_plain_fallback=False,
             )
+            if not fetched and monitor.body_rejection:
+                raise CommandError(f"文章 #{article.pk} 重抓拒绝。{monitor.body_rejection}")
+            return fetched
         finally:
             req.set_current_task(None)
 
@@ -117,6 +121,10 @@ class Command(BaseCommand):
             fetched_blocks = self._refetch_wowhead_blocks(article)
             if not fetched_blocks:
                 raise CommandError(f"文章 #{article.pk} 原文重抓失败或正文未通过完整性校验，原数据已保留。")
+            try:
+                check_blocks(fetched_blocks, blocks, fetching=True)
+            except ValueError as exc:
+                raise CommandError(f"重抓拒绝，保留原文和译文。{exc}") from exc
             blocks = fetched_blocks
             values.update(content_blocks=dumps_blocks(blocks), content=blocks_to_plain_text(blocks))
         elif article.source == "wowhead" and blocks:
@@ -157,6 +165,11 @@ class Command(BaseCommand):
                                        for (block, position), reason in list(unresolved.items())[:10])
                     raise CommandError(f"文章 #{article.pk} 有 {len(unresolved)} 段未通过重译。{details}。"
                                        f"{translation_notes.strip()} 原文和原译文已保留。")
+            if article.source == "wowhead":
+                try:
+                    check_blocks(translated, blocks)
+                except ValueError as exc:
+                    raise CommandError(f"重译拒绝，保留原文和译文。{exc}") from exc
             if len(translated) != len(blocks):
                 reason = "翻译服务未返回可对齐的正文块"
             elif blocks_to_plain_text(translated) == blocks_to_plain_text(blocks):

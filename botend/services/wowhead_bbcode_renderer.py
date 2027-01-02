@@ -108,10 +108,30 @@ def extract_wowhead_print_html_calls(script_text: str) -> List[Dict[str, str]]:
                 pos = next_pos
             else:
                 target_id = ""
-        if len(markup) <= _MAX_MARKUP_LENGTH:
+        # 截断的调用即使第一参数已读完也不代表正文取得完整。
+        if len(markup) <= _MAX_MARKUP_LENGTH and _call_ends(source, pos):
             calls.append({"markup": markup, "target_id": target_id or ""})
         cursor = max(pos, start + len(needle))
     return calls
+
+
+def _call_ends(source, pos):
+    depth = 1
+    while pos < len(source):
+        char = source[pos]
+        if char in ("'", '"'):
+            _, pos = _scan_js_string(source, pos)
+            continue
+        if char == ";":
+            return False
+        if char == "(":
+            depth += 1
+        if char == ")":
+            depth -= 1
+            if not depth:
+                return True
+        pos += 1
+    return False
 
 
 def _scan_js_string(source: str, pos: int) -> Tuple[Optional[str], int]:
@@ -148,6 +168,37 @@ def _decode_js_string(raw: str, quote: str) -> str:
         return escaped
 
 
+def _cell_row_openers(source):
+    """同表每格都开 tr、每组只闭合一次时，只有首格是真正的行首。"""
+    ignored = set()
+    tables = []
+    for token in re.finditer(r"(?<!\\)\[(/?)(table|tr|td|th)(?:\s[^\[\]]*)?\]", source, re.I):
+        closing, name = token[1], token[2].lower()
+        if name == "table":
+            if not closing:
+                tables.append([[]])
+            elif tables:
+                groups = tables.pop()
+                if not groups[-1]:
+                    groups.pop()
+                if (len(groups) > 1 and len(groups[0]) > 1
+                        and all(len(group) == len(groups[0]) and all(count == 1 for _, count in group)
+                                for group in groups)):
+                    for group in groups:
+                        ignored.update(pos for pos, _ in group[1:])
+            continue
+        if not tables:
+            continue
+        groups = tables[-1]
+        if name == "tr" and closing:
+            groups.append([])
+        elif not closing and name == "tr":
+            groups[-1].append([token.start(), 0])
+        elif not closing and groups[-1]:
+            groups[-1][-1][1] += 1
+    return ignored
+
+
 def parse_wowhead_bbcode(markup: str) -> BBNode:
     root = BBNode(kind="root")
     stack = [root]
@@ -155,6 +206,7 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
     cursor = 0
     pending_image = None
     source = (markup or "")[:_MAX_MARKUP_LENGTH]
+    redundant_rows = _cell_row_openers(source)
     for match in re.finditer(r"(?<!\\)\[([^\[\]\r\n]{1,2048})\]", source):
         if token_count >= _MAX_TOKENS:
             break
@@ -171,10 +223,14 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
         pending_image = None
         cursor = match.end()
         token_count += 1
+        if match.start() in redundant_rows:
+            continue
         if body.startswith("/"):
             name = body[1:].strip().lower()
             closed = False
             for index in range(len(stack) - 1, 0, -1):
+                if stack[index].name == "table" and name in ("tr", "td", "th", "thead", "tbody", "tfoot"):
+                    break
                 if stack[index].name == name:
                     del stack[index:]
                     closed = True
@@ -186,6 +242,15 @@ def parse_wowhead_bbcode(markup: str) -> BBNode:
         if node is None:
             stack[-1].children.append(BBNode(kind="text", text=raw))
             continue
+        if node.name in ("tr", "td", "th", "thead", "tbody", "tfoot"):
+            # 限制在最近的表内，内表的行首不能闭合外表的单元格。
+            for index in range(len(stack) - 1, 0, -1):
+                if stack[index].name == "table":
+                    keep = {"tr", "thead", "tbody", "tfoot"} if node.name in ("td", "th") else (
+                        {"thead", "tbody", "tfoot"} if node.name == "tr" else set())
+                    while len(stack) > index + 1 and stack[-1].name not in keep:
+                        stack.pop()
+                    break
         stack[-1].children.append(node)
         if node.name == "img" and "src" not in node.attrs:
             pending_image = node
@@ -273,6 +338,12 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         return re.sub(r"\r\n|\r|\n", "<br/>", escaped)
 
     name = node.name
+    if name == "tr":
+        # 单元格后紧跟整组按钮时，浏览器会把游离链接提到表格前面。
+        content = [child for child in node.children if child.kind != "text" or child.text.strip()]
+        if (len(content) > 1 and content[0].name == "td"
+                and all(child.name == "cta-button" for child in content[1:])):
+            node.children = [content[0], BBNode(kind="tag", name="td", children=content[1:])]
     children = _render_children(node, context, ancestors + [name], block_end=(
         block_end or name in _STRUCTURAL_CONTEXTS | {"li", "td", "th", "quote", "h1", "h2", "h3", "h4", "h5", "h6"}
     ))
@@ -283,6 +354,10 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         "tfoot": "tfoot", "tr": "tr", "ul": "ul", "ol": "ol", "li": "li",
         "h1": "h1", "h2": "h2", "h3": "h3", "h4": "h4", "h5": "h5", "h6": "h6",
     }
+    if name == "table":
+        content = [child for child in node.children if child.kind != "text" or child.text.strip()]
+        if len(content) == 1 and content[0].name == "div":
+            return f'<div class="wh-layout-table">{children}</div>'
     if name in simple:
         tag = simple[name]
         return "<{0}>{1}</{0}>".format(tag, children)
@@ -298,6 +373,10 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
     if name in {"td", "th"}:
         return _render_table_cell(node, children)
     if name == "url":
+        if "guide" in node.attrs:
+            if not re.fullmatch(r"[1-9][0-9]{0,12}", node.attrs["guide"]):
+                return children
+            return _render_cta_button(node, children, context)
         href = node.value or node.attrs.get("url", "") or _plain_children(node)
         safe = _safe_url(href, context["base_url"])
         return '<a href="{}">{}</a>'.format(html.escape(safe, quote=True), children) if safe else children
@@ -354,6 +433,9 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
         if name == "currency" and node.value.isdigit() and re.fullmatch(r"[0-9]{1,20}", amount):
             return f"{amount} × {entity}"
         return entity
+    if name == "spoiler":
+        title = node.attrs.get("title") or node.attrs.get("name") or node.value or "展开查看"
+        return f"<details><summary>{html.escape(title)}</summary>{children}</details>"
     if name in _WRAPPER_ONLY_TAGS:
         return f"<{name}>{children}</{name}>" if children and name in {"div", "p"} else children
     if name == "span":
@@ -375,6 +457,9 @@ def _render_node(node: BBNode, context: dict, ancestors: List[str], *, block_end
     if name == "video":
         return _render_video(node, context)
     if name == "model":
+        npc = node.attrs.get("npc", "")
+        if re.fullmatch(r"[1-9][0-9]{0,9}", npc):
+            return f'<a href="https://www.wowhead.com/npc={npc}">查看 NPC {npc} 的模型</a>'
         return '<span class="wh-media-placeholder" hidden></span>'
     if name == "db":
         return children

@@ -138,7 +138,7 @@ def plain_text_to_blocks(text: str) -> List[Dict[str, Any]]:
 
 
 def extract_structured_article(
-    html_text: str, *, base_url: str = "", source: str = "", materialize_tooltips: bool = True, req=None,
+    html_text: str, *, base_url: str = "", source: str = "", materialize_tooltips: bool = True, req=None, archive_source=False,
 ) -> List[Dict[str, Any]]:
     if not html_text or not BeautifulSoup:
         return []
@@ -155,6 +155,12 @@ def extract_structured_article(
                 source=source, url=base_url,
                 title=(meta.get("content") if meta else "") or (heading.get_text(" ", strip=True) if heading else ""),
             ))
+        from .wowhead_source import archive_body, prepare_body
+        original = _select_article_root(soup, source="wowhead")
+        if original is not None:
+            prepare_body(soup, original)
+            if archive_source:
+                archive_body(original, base_url)
         entities = _wowhead_fallback_entity_metadata(soup, base_url=base_url)
         rendered_print_html = _materialize_wowhead_print_html(soup, base_url=base_url, entities=entities)
         if not rendered_print_html:
@@ -165,7 +171,7 @@ def extract_structured_article(
     for tag in soup(["script"]):
         tag.decompose()
 
-    root = _select_article_root(soup, source=source)
+    root = original if source == "wowhead" else _select_article_root(soup, source=source)
     if not root:
         return []
 
@@ -175,6 +181,8 @@ def extract_structured_article(
     block = _html_block(root, base_url=base_url, entities=entities, tooltip_branch=branch, req=req)
     if block:
         return [block]
+    if source == "wowhead":
+        return []
     return plain_text_to_blocks(_clean_plain_text(root.get_text("\n", strip=True)))
 
 
@@ -241,14 +249,12 @@ def _select_article_root(soup, *, source: str = ""):
 
     selectors = []
     if source == "wowhead":
-        selectors.extend([
-            "#blog-post .text",
-            "#news-post .text",
-            ".news-post .text",
-            ".blog-post .text",
-            "div.news-post-content",
-            "div.news-post-text",
-        ])
+        # 正文目标可能由容器外脚本填充，不能让较长的导航 .text 抢走空容器。
+        for selector in (".news-post-content, .news-post-text, .article-content",
+                         "#blog-post .text, #news-post .text, .news-post .text, .blog-post .text", "article"):
+            roots = soup.select(selector)
+            if roots:
+                return max(roots, key=lambda el: len(el.get_text(" ", strip=True)))
     selectors.extend([
         ".article-content",
         ".post-content",
@@ -1057,23 +1063,44 @@ def _materialize_wowhead_print_html(soup, *, base_url: str, entities) -> bool:
     screenshot_extensions = _wowhead_screenshot_extensions_by_id(soup)
     videos = _wowhead_videos_by_id(soup)
     rendered_any = False
+    from .wowhead_source import adjacent_fallback, check_markup, richer
     article_root = _select_article_root(soup, source="wowhead")
+    if article_root is None:
+        return False
+    used = set()
     for script in list(soup.find_all("script")):
         script_text = script.string or script.get_text("", strip=False) or ""
+        if not any(parent is article_root for parent in script.parents):
+            continue
         calls = extract_wowhead_print_html_calls(script_text)
+        if len(calls) < len(re.findall(r"""WH\.markup\.printHtml\s*\(\s*["']""", script_text)):
+            raise ValueError("正文调用不完整或超出解析上限")
         if not calls:
             continue
-        fallback = script.find_next_sibling("noscript")
+        fallback = adjacent_fallback(script)
         script_rendered = False
         for call in calls:
+            target_id = call.get("target_id")
+            target = article_root.find(id=target_id) if target_id else None
+            if target is None and target_id and soup.find(id=target_id):
+                continue
+            if target is not None:
+                if id(target) in used:
+                    raise ValueError("正文重复指向同一容器")
+                used.add(id(target))
+            markup = call["markup"]
+            if len(re.findall(r"\[table\b", markup, re.I)) != len(re.findall(r"\[/table\]", markup, re.I)):
+                raise ValueError("正文表格未闭合")
             rendered = render_wowhead_bbcode(
-                call.get("markup") or "",
+                markup,
                 base_url=base_url,
                 entities=entities,
                 screenshot_extensions=screenshot_extensions,
                 videos=videos,
             )
             if not rendered:
+                if markup.strip():
+                    raise ValueError("正文标记渲染为空")
                 continue
             fragment = BeautifulSoup(rendered, "html.parser")
             for img in fragment.select('img'):
@@ -1081,28 +1108,24 @@ def _materialize_wowhead_print_html(soup, *, base_url: str, entities) -> bool:
                     img.decompose()
             for tag in fragment.select('img[srcset], picture source[srcset]'):
                 del tag['srcset']
-            # A shared fallback cannot be compared with just one of several calls.
-            if (len(calls) == 1 and fallback is not None
-                    and _wowhead_lost_body_tail(fragment, fallback, call["markup"])):
+            # 共享降级节点不能拿来替换其中一个调用。
+            if target is not None and richer(fragment, target,
+                                             missing_tail=_wowhead_lost_body_tail(fragment, target, markup)):
+                fragment = target
+            if len(calls) == 1 and fallback is not None and richer(
+                    fragment, fallback, missing_tail=_wowhead_lost_body_tail(fragment, fallback, markup)):
+                fragment = fallback
+            check_markup(markup, fragment)
+            if fragment is target:
+                script_rendered = rendered_any = True
                 continue
-            target = soup.find(id=call.get("target_id")) if call.get("target_id") else None
-            if target is not None and article_root is not None and target not in article_root.descendants:
-                target = None
             if target is not None:
                 target.clear()
                 for child in list(fragment.contents):
                     target.append(child.extract())
-            elif fallback is not None and fallback.parent is not None:
-                for child in list(fragment.contents):
-                    fallback.insert_before(child.extract())
-            elif script.parent is not None and article_root is not None and script in article_root.descendants:
+            else:
                 for child in list(fragment.contents):
                     script.insert_before(child.extract())
-            elif article_root is not None:
-                for child in list(fragment.contents):
-                    article_root.append(child.extract())
-            else:
-                continue
             script_rendered = True
             rendered_any = True
         if script_rendered and fallback is not None and fallback.parent is not None:

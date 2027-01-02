@@ -1,4 +1,5 @@
 """从采集入口回放，网络和图片上传均不访问外部服务。"""
+import gzip
 import json
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -12,6 +13,7 @@ from botend.controller.plugins.wow.wowheadMonitor import wowheadMonitor
 from botend.management.commands.retranslate_portal_article import Command
 from botend.services.article_content_service import extract_structured_article
 from botend.services.wowhead_bbcode_renderer import render_wowhead_bbcode
+from botend.services.wowhead_source import check_blocks, replay_body
 
 
 URL = "https://www.wowhead.com/news/seasonal-rewards-123"
@@ -26,6 +28,12 @@ def source(markup, fallback="", target=""):
 
 
 class WowheadSourceTests(SimpleTestCase):
+    def setUp(self):
+        for module in (wowheadMonitor.__module__, PortalArticleTranslateMonitor.__module__):
+            engine = patch(module + ".build_translation_service")
+            engine.start()
+            self.addCleanup(engine.stop)
+
     def monitor(self, text):
         req = Mock(is_chrome=False)
         req.get.return_value = req.getResponse.return_value = SimpleNamespace(status_code=200, text=text)
@@ -84,3 +92,126 @@ class WowheadSourceTests(SimpleTestCase):
             with self.assertRaises(CommandError):
                 cmd._process(article, service=None, dry_run=True, refetch=True)
         article.save.assert_not_called()
+
+    def test_rewards_against_short_noscript(self):
+        # 57047 公开成品的格位、实体及等级，按原始响应的 63 开 21 闭复建。
+        links = {4: [282888, 282884], 16: [1602], 17: [286421], 22: [247759], 28: [285878],
+                 34: [1602], 35: [286422], 37: [289767], 40: [291008], 46: [103533], 52: [1602],
+                 53: [286423], 55: [286421], 58: [286422], 61: [277516, 277517]}
+        empty = {5, 8, 11, 23, 29, 38, 41, 44, 47, 56, 59, 62}
+        cells = ["Rank", "Reward 1", "Reward 2"]
+        for i in range(3, 63):
+            value = str(i // 3) if not i % 3 else ("" if i in empty else "Reward")
+            for ident in links.get(i, []):
+                value += f"[url=https://www.wowhead.com/{'currency' if ident == 1602 else 'item'}={ident}]X[/url]"
+            cells.append(value)
+        markup = "[table]" + "".join("[tr][td]" + v + "[/td]" + ("[/tr]" if i % 3 == 2 else "")
+                                       for i, v in enumerate(cells)) + "[/table]"
+        short = BeautifulSoup(render_wowhead_bbcode(markup), "html.parser")
+        for cell in short.select("td:empty"):
+            cell.decompose()
+        self.assertEqual(len(short.select("td")), 51)
+        page = source(INTRO + markup, INTRO + str(short))
+        monitor = self.monitor(page)
+        for blocks in (monitor._fetch_article_blocks(URL),
+                       PortalArticleTranslateMonitor(monitor.req, None)._fetch_content_blocks(URL, "wowhead")):
+            dom = BeautifulSoup(blocks[0]["html"], "html.parser")
+            self.assertEqual([len(row.select("td,th")) for row in dom.select("tr")], [3] * 21)
+            self.assertEqual(len(dom.select("a[href]")), 17)
+            self.assertEqual({i for i, c in enumerate(dom.select("td,th")) if not c.text}, empty)
+
+    def test_mixed_multi_cell_rows(self):
+        row = "[tr][td]Alpha[td]Beta"
+        markup = "[table]" + (row * 2 + "[/tr]") * 2 + "[/table]"
+        dom = BeautifulSoup(render_wowhead_bbcode(markup), "html.parser")
+        self.assertEqual([len(r.select("td")) for r in dom.select("tr")], [2] * 4)
+
+    def test_outside_call_replay_and_multiple_calls(self):
+        page = ('<div class="text">' + "Navigation " * 100 + '</div>'
+                '<div class="news-post-content"><div id="a"></div><div id="b"></div></div>'
+                '<script>WH.markup.printHtml("Rank Reward Bonus","a",{"uid":555});</script>'
+                '<noscript>' + RICH + '</noscript><script>WH.markup.printHtml("Second part","b");</script>'
+                '<script>document.cookie="private";</script><form>Person</form>')
+        with patch("botend.services.wowhead_source.os.replace") as save, \
+                patch("botend.services.wowhead_source.tempfile.NamedTemporaryFile") as temp:
+            blocks = self.monitor(page)._fetch_article_blocks(URL)
+            save.assert_called_once()
+            packed = temp.return_value.__enter__.return_value.write.call_args.args[0]
+        data = gzip.decompress(packed).decode()
+        for token in ("555", "cookie", "Navigation", "Person", "<script"):
+            self.assertNotIn(token, data)
+        self.assertEqual(blocks, extract_structured_article(replay_body(packed), source="wowhead", base_url=URL))
+        self.assertEqual(blocks[0]["html"].count("Bonus"), 1)
+        self.assertIn("Second part", blocks[0]["html"])
+        self.assertIn("<table", blocks[0]["html"])
+
+    def test_tail_conflict_and_failed_archive(self):
+        tail = "This final paragraph is hidden by a malformed video token in the original article."
+        page = source(INTRO + "[table][tr][td]A[/td][/tr][/table][youtube=CMEYax4Yba0]" + tail,
+                      INTRO + "A " + tail)
+        monitor = self.monitor(page)
+        with patch("botend.services.article_content_service.render_wowhead_bbcode",
+                   return_value=INTRO + "<table><tr><td>A</td></tr></table>"):
+            self.assertFalse(monitor._fetch_article_blocks(URL))
+        self.assertIn("尾段", monitor.body_rejection)
+        with patch("botend.services.wowhead_source.tempfile.NamedTemporaryFile", side_effect=OSError):
+            self.assertTrue(self.monitor(source(INTRO))._fetch_article_blocks(URL))
+
+    def test_translation_and_upload_loss(self):
+        before = [{"type": "html", "html": INTRO + RICH}]
+        after = [{"type": "html", "html": INTRO + "Rank Reward Bonus"}]
+        with self.assertRaisesRegex(ValueError, "表格减少"):
+            check_blocks(after, before)
+        with patch(wowheadMonitor.__module__ + ".upload_article_images_in_blocks", return_value=after):
+            self.assertFalse(self.monitor(source(INTRO + "Rank Reward Bonus", INTRO + RICH))._fetch_article_blocks(URL))
+
+    def test_sibling_targets_root_and_incomplete_calls(self):
+        page = ('<div class="news-post-content" id="news-body"></div>'
+                '<script>WH.markup.printHtml("' + INTRO + '","news-body",{});</script>')
+        self.assertTrue(self.monitor(page)._fetch_article_blocks(URL))
+        for bad in (source(INTRO).replace("});", "}"), source(INTRO + "[table][tr][td]X"),
+                    source("Loading article... Please wait...")):
+            self.assertFalse(self.monitor(bad)._fetch_article_blocks(URL))
+
+    def test_two_calls_with_distinct_fallbacks(self):
+        page = ('<article class="news-post-content"><div id="a"></div><div id="b"></div>'
+                '<script>WH.markup.printHtml("Rank Reward Bonus","a");</script><noscript>' + RICH +
+                '</noscript><script>WH.markup.printHtml("Other text","b");</script>'
+                '<noscript><ul><li>Other text</li></ul></noscript></article>')
+        dom = BeautifulSoup(self.monitor(page)._fetch_article_blocks(URL)[0]["html"], "html.parser")
+        self.assertEqual(len(dom.select("table")), 1)
+        self.assertEqual([li.get_text() for li in dom.select("li")], ["Bonus", "Other text"])
+
+    def test_guide_and_spoiler(self):
+        markup = ("[table][tr][td][color=demonhunter][url guide=4527]Havoc DH (Aldrachi)[/url][/color][/td]"
+                  "[td][url guide=3111]Feral Druid[/url][/td]"
+                  "[td align=center][spoiler]Notes[/spoiler][/td][/tr][/table]")
+        blocks = self.monitor(source(INTRO + markup))._fetch_article_blocks(URL)
+        dom = BeautifulSoup(blocks[0]["html"], "html.parser")
+        self.assertEqual([a["href"] for a in dom.select("td a")],
+                         ["https://www.wowhead.com/guide=4527", "https://www.wowhead.com/guide=3111"])
+        self.assertIn("Notes", dom.select_one("td details").text)
+        self.assertTrue(dom.select_one("details > summary"))
+
+    def test_trailing_button_group(self):
+        button = "[cta-button guide=3143 class=c6 bordenhr=strong colortext]Frost DK[/cta-button]\n"
+        markup = ("[table width=65%][tr][td][grid]" + button * 21 + "[/grid][/td]\n"
+                  + button * 19 + "[/tr][/table]")
+        blocks = self.monitor(source(INTRO + markup))._fetch_article_blocks(URL)
+        dom = BeautifulSoup(blocks[0]["html"], "html.parser")
+        self.assertEqual([len(cell.select("a")) for cell in dom.select("tr > td")], [21, 19])
+        self.assertFalse(dom.select("tr > a"))
+
+    def test_layout_table(self):
+        markup = ("[table][div]\n[item=182083]\n[i]Description[/i]\n"
+                  "[img src=https://wow.zamimg.com/uploads/screenshots/normal/1243214.jpg width=800]\n"
+                  "[model npc=98167 slot=0 img=https://wow.zamimg.com/images/news/view-in-model-viewer-800.jpg]"
+                  "[/model]\n[/div][/table]")
+        with patch(wowheadMonitor.__module__ + ".upload_article_images_in_blocks", side_effect=lambda b, **kw: b):
+            blocks = self.monitor(source(INTRO + markup))._fetch_article_blocks(URL)
+        dom = BeautifulSoup(blocks[0]["html"], "html.parser")
+        self.assertFalse(dom.table)
+        self.assertTrue(dom.select_one('a[href*="182083"]'))
+        self.assertEqual(dom.em.text, "Description")
+        self.assertTrue(dom.select_one('img[src*="1243214"]'))
+        self.assertGreaterEqual(len(dom.select("br")), 3)
