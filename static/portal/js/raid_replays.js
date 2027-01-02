@@ -837,7 +837,7 @@
       else modules.push('encounter-director.js?v=live29', 'lesson-plans.js?v=live28');
     }
     if (style === 'real3d') {
-      modules.push('wow3d-skin.js?v=live39', 'GLTFLoader.js', 'SkeletonUtils.js');
+      modules.push('wow3d-skin.js?v=live40', 'GLTFLoader.js', 'SkeletonUtils.js');
       import(sceneModule('models.js?v=live31')).then(({warmModels}) =>
         warmModels(key, raid3dAssetMap, base, signal)).catch(() => {});
     }
@@ -1022,7 +1022,7 @@
       warmScene(owner, desiredStyle);
       selectAudio(targetMode);
       const [{mount}, tracks] = await Promise.all([
-        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics43') : host.dataset.module),
+        import(boss.logScene ? sceneModule('log-lesson.js?v=tactics44') : host.dataset.module),
         sceneTrack(owner, boss),
       ]);
       if (owner !== preparing) return;
@@ -1448,7 +1448,7 @@
     dismissFilm.textContent = '取消生成';
     report('正在加载视频编码器…');
     try {
-      const {exportMovie} = await import(new URL('./export.js?v=live39', new URL(host.dataset.module,location.href)));
+      const {exportMovie} = await import(new URL('./export.js?v=live40', new URL(host.dataset.module,location.href)));
       signal.throwIfAborted();
       const variant = activeVariant();
       const blob = await exportMovie({

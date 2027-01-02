@@ -1,13 +1,14 @@
 // 一场日志只有一个时钟。这里接收二维回放已经采样好的时刻，不另起播放循环。
 import * as T from '../../portal/raid3d/three.module.min.js';
-import {BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live31';
-import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live39';
+import {BOSS_CONFIGS, SANDBOX_BOSS_CONFIGS} from '../../portal/raid3d/models.js?v=live31';
+import {attachReal3dSkin} from '../../portal/raid3d/wow3d-skin.js?v=live40';
 import {
     createWowZoneDecalMaterial,
     createSoftUnitRingMaterial,
     createGroundVoidRayMaterial,
     createCrystalVeinMaterial,
     createWoWTargetRingMaterial,
+    createBossSignatureVfx,
 } from '../../portal/raid3d/ptr/visual-fx.js?v=10';
 import {bindMechanics, venomEffects} from './combat_replay_venom.js?v=tactics32';
 
@@ -756,9 +757,10 @@ export async function createScene({actors, track, duration, deaths, events:mecha
     const engine = {arena, renderer, camera, D, G, kind:id => kind(actors.get(id)),
         render:() => renderer.render(arena,camera)};
     const inputs = new AbortController();
-    let skin, ground;
+    let skin, ground, customBossSig;
     function dispose() {
         inputs.abort();
+        customBossSig?.dispose();
         ground?.dispose();
         skin?.dispose();
         arena.traverse(obj => {
@@ -804,6 +806,10 @@ export async function createScene({actors, track, duration, deaths, events:mecha
             });
         }
         const vfxTime = {value: 0};
+        const customCfg = SANDBOX_BOSS_CONFIGS[scene.key];
+        customBossSig = custom && customCfg ? createBossSignatureVfx(scene.key, customCfg, vfxTime, null) : null;
+        if (customBossSig) arena.add(customBossSig.root);
+        let prevPaintAt = performance.now();
         const special = scene.key === 78
             ? ulatek(arena, track, entries, place, await import('../../portal/raid3d/ultrax.js?v=log1')) : null;
         signal.throwIfAborted();
@@ -863,6 +869,20 @@ export async function createScene({actors, track, duration, deaths, events:mecha
                 }
                 G.time = time;
                 vfxTime.value = time * 0.001;
+                const nowMs = performance.now();
+                const paintDt = clamp((nowMs - prevPaintAt) * 0.001, 0.001, 0.08);
+                prevPaintAt = nowMs;
+                const roomBoss = custom ? [...entries.values()].find(e => e.sculpted && e.boss) : null;
+                G.bossPos = roomBoss?.group.visible && !roomBoss.dead ? roomBoss.group.position : null;
+                if (customBossSig) {
+                    const bCasting = Boolean(roomBoss?.badge);
+                    customBossSig.update(
+                        paintDt, vfxTime.value,
+                        roomBoss?.group.visible ? roomBoss.group.position : null,
+                        roomBoss?.group.rotation.y || 0,
+                        bCasting, false, Boolean(!roomBoss?.group.visible || roomBoss.dead)
+                    );
+                }
                 const missing = updateCamera(G, entries.get(selectedId));
                 if (fallback) fallback.position.set(Math.round(camera.position.x/5)*5,0,Math.round(camera.position.z/5)*5);
                 const pixel=ground && (frame.style==='pixel' || !skin);

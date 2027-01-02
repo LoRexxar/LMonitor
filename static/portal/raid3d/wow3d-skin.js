@@ -589,10 +589,11 @@ export async function attachReal3dSkin(engine, scanned, {
     return parsedMap.get(filename);
   }
 
-  // 首帧只等本团实际使用的角色，避免先露脸方块人再换装。
+  // 首帧加载场地、主首领、主力小怪与本团实际使用的角色，确保 12.1 全部首领首帧即呈完整 PBR 小怪与英雄。
   const heroKeys = scanned.raiderEntries.map(({playerId}, i) =>
     heroKeyForSpec(B.spec?.[playerId], engine.kind(playerId), i));
-  const stage1Files = [...new Set([cfg.arena, ...cfg.primaryFiles, ...heroKeys.map(key => HERO_DEFS[key].file)].filter(Boolean))];
+  const defaultAddFile = !logRoster ? cfg.models?.[cfg.defaultAdd]?.file : null;
+  const stage1Files = [...new Set([cfg.arena, ...cfg.primaryFiles, defaultAddFile, ...heroKeys.map(key => HERO_DEFS[key].file)].filter(Boolean))];
   if (logRoster) {
     await loadLogRoster(heroKeys, parsedMap, decodeFile, signal, onProgress);
   } else {
@@ -738,18 +739,16 @@ export async function attachReal3dSkin(engine, scanned, {
 
   const bossRimPow = { value: 0.50 };
   const lighting = sceneLighting(scene, skinRoot, renderer, B.key, cfg, vfxTime, !logRoster);
-  const bloomComposer = !logRoster ? createHdrBloomComposer(renderer) : null;
+  const bloomComposer = createHdrBloomComposer(renderer);
   const mobileDevice = typeof matchMedia === 'function' && (matchMedia('(pointer: coarse)').matches || (typeof innerWidth === 'number' && innerWidth < 768));
-  const adaptiveQuality = !logRoster
-    ? createAdaptiveQuality({ initialTier: mobileDevice ? 0 : 2, locked: Boolean(engine.G?.exportDt) })
-    : null;
-  // 为 12.1 全部首领齐平萨拉塔斯级 6 大 3D 特效系统（远景架构/专属签名光环/施法法阵/打击弧光飞弹/爆发粒子焦痕/氛围粒子）
+  const adaptiveQuality = createAdaptiveQuality({ initialTier: mobileDevice ? 0 : 2, locked: Boolean(engine.G?.exportDt) });
+  // 全 12.1 与 3379/3513 独立团本齐平萨拉塔斯级特效系统（3379/3513 保留专属雕刻地形与天穹，同样享受 HDR Bloom、打击挥砍飞弹与氛围粒子）
   const arenaVista = !logRoster ? createArenaVista(B.key, cfg, B.map?.radius || 52, vfxTime) : null;
-  const combatVfx = !logRoster ? createCombatActionVfx(glowTex) : null;
+  const combatVfx = createCombatActionVfx(glowTex);
   const burstScorch = !logRoster ? createBurstAndScorchVfx(glowTex) : null;
   const bossSigVfx = !logRoster ? createBossSignatureVfx(B.key, cfg, vfxTime, glowTex) : null;
   const bossCastAura = !logRoster ? createBossCastAura(cfg.rimColor, glowTex, vfxTime) : null;
-  const ambientMotes = !logRoster ? createAmbientMotes(cfg.rimColor, B.map?.radius || 52, glowTex) : null;
+  const ambientMotes = createAmbientMotes(cfg.rimColor, B.map?.radius || 52, glowTex);
   if (arenaVista) skinRoot.add(arenaVista.root);
   if (combatVfx) skinRoot.add(combatVfx.root);
   if (burstScorch) skinRoot.add(burstScorch.root);
@@ -1171,7 +1170,7 @@ export async function attachReal3dSkin(engine, scanned, {
 
     // --- Sync Bosses & Adds ---
     if (heartObj) heartObj.root.visible = false;
-    let primaryBossPos = null;
+    let primaryBossPos = engine.G.bossPos || null;
     let primaryBossRadius = 4.2;
     const activeNpcs = new Set();
     for (let i = 0; i < scanned.npcEntries.length; i++) {
