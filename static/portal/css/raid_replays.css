@@ -1352,10 +1352,10 @@ html.replay-wide body {
   pointer-events: none;
 }
 .raid-guide .view-options,
-.raid-guide #renderMode {
+.raid-guide .seg-group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 .raid-guide .view-options {
   flex-wrap: wrap;
@@ -1372,21 +1372,29 @@ html.replay-wide body {
   font-weight: 600;
   cursor: pointer;
 }
-.raid-guide #renderMode {
+.raid-guide .seg-group {
   gap: 2px;
   border: 1px solid #629ac877;
   border-radius: 9px;
   padding: 3px;
+  background: var(--paper);
 }
-.raid-guide #renderMode button {
+.raid-guide #playbackMode {
+  border-color: color-mix(in srgb, var(--line) 68%, #629ac8);
+}
+.raid-guide .seg-group button {
   padding: 5px 12px;
   border-radius: 6px;
   font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
 }
-.raid-guide #renderMode button[aria-pressed="true"] {
+.raid-guide .seg-group button[aria-pressed="true"] {
   background: #12619a;
+  color: white;
+}
+.raid-guide #playbackMode button[aria-pressed="true"] {
+  background: #1f5c7a;
   color: white;
 }
 .raid-guide #liveView::before,
@@ -1404,9 +1412,9 @@ html.replay-wide body {
   background: #6db3ff;
 }
 @media (max-width: 800px) {
-  .raid-guide .view-options { width: 100%; flex-wrap: wrap; }
+  .raid-guide .view-options { width: 100%; flex-wrap: wrap; gap: 8px; }
   .raid-guide .view-options .mode { flex: 1 0 195px; }
-  .raid-guide #renderMode button { padding-inline: 8px; }
+  .raid-guide .seg-group button { padding-inline: 8px; }
 }
 
 /* 下载按画面版本区分，内容和旁白沿用当前选择。 */

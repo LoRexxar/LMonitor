@@ -398,7 +398,6 @@
   const host = $('#raidScene');
   let scene = null, source = null, savedRate = null, statusTimer;
   let sceneStyle = 'real3d';
-  let filmEdition = 'real3d';
   let preferVideo = false;
   const activeVariant = () => mode ? 'full' : !narration && boss?.films?.quiet ? 'quiet' : 'lesson';
   const hasReal3dFilm = (variant = activeVariant()) => Boolean(boss?.films3d?.[variant]);
@@ -486,19 +485,20 @@
     return true;
   }
   function syncRenderButtons(live = !!scene) {
-    const can3dFilm = Boolean(boss?.films3d && Object.keys(boss.films3d).length);
-    const film3dBtn = $('#film3dView');
-    const filmBtn = $('#filmView');
-    const using3dFilm = !live && filmEdition === 'real3d' && hasReal3dFilm();
-    if (film3dBtn) {
-      film3dBtn.hidden = !can3dFilm;
-      film3dBtn.disabled = !hasReal3dFilm();
-      setBtn('#film3dView', using3dFilm);
+    const activeLive = live || Boolean(preparing);
+    const can3d = activeLive ? hasLiveScene() : hasReal3dFilm();
+    const effectiveStyle = sceneStyle === 'real3d' && can3d ? 'real3d' : 'pixel';
+    setBtn('#liveView', effectiveStyle === 'real3d');
+    if ($('#pixelView')) setBtn('#pixelView', effectiveStyle === 'pixel');
+    if (!preparing) {
+      $('#liveView').disabled = !can3d;
+      if ($('#pixelView')) $('#pixelView').disabled = false;
     }
-    if (filmBtn) filmBtn.textContent = can3dFilm ? '像素视频' : '视频';
-    setBtn('#filmView', !live && !using3dFilm);
-    setBtn('#liveView', live && sceneStyle === 'real3d');
-    if ($('#pixelView')) setBtn('#pixelView', live && sceneStyle === 'pixel');
+    if ($('#interactiveView')) {
+      $('#interactiveView').disabled = !hasLiveScene();
+      setBtn('#interactiveView', activeLive);
+    }
+    setBtn('#filmView', !activeLive);
   }
   function syncModeButtons() {
     const practicing = !!drill || !!scene?.engine.practicing;
@@ -1155,16 +1155,29 @@
   function playing() {
     return !v.paused || !!source?.run;
   }
-  $('#liveView').onclick = () => { preferVideo = false; mountScene('real3d'); };
-  if ($('#pixelView')) $('#pixelView').onclick = () => { preferVideo = false; mountScene('pixel'); };
+  function selectVisualStyle(style) {
+    const next = style === 'pixel' ? 'pixel' : 'real3d';
+    const activeLive = Boolean(scene || preparing);
+    if (!activeLive && next === 'real3d' && !hasReal3dFilm()) return;
+    sceneStyle = next;
+    if (activeLive) return mountScene(next);
+    if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false, true);
+    else syncRenderButtons(false);
+  }
+  $('#liveView').onclick = () => selectVisualStyle('real3d');
+  if ($('#pixelView')) $('#pixelView').onclick = () => selectVisualStyle('pixel');
   if ($('#practiceMode')) $('#practiceMode').onclick = () => {
     preferVideo = false;
     return current.ptr ? practicePTR() : mountScene(sceneStyle, { openPicker: true, forceFull: true });
   };
-  function selectFilmEdition(edition) {
-    if (edition === 'real3d' && !hasReal3dFilm()) return;
+  if ($('#interactiveView')) $('#interactiveView').onclick = () => {
+    if (!hasLiveScene()) return;
+    preferVideo = false;
+    if (scene || preparing) return syncRenderButtons(true);
+    mountScene(sceneStyle);
+  };
+  $('#filmView').onclick = () => {
     preferVideo = true;
-    filmEdition = edition;
     if (preparing) {
       const wasBoot = !!source?.boot;
       const at = source?.loaded ? v.currentTime : (source?.at ?? movie.currentTime);
@@ -1175,9 +1188,7 @@
     }
     if (scene) return returnToVideo();
     if (source) loadFilm(source.loaded ? v.currentTime : source.at, playing(), false, true);
-  }
-  if ($('#film3dView')) $('#film3dView').onclick = () => selectFilmEdition('real3d');
-  $('#filmView').onclick = () => selectFilmEdition('pixel');
+  };
   quality.onchange = () => {
     const owner = scene || preparing;
     if (owner) owner.engine?.setQuality(quality.value);
@@ -1206,7 +1217,7 @@
     download.dataset.edition = edition;
     download.title = `选择下载版本 · ${boss.label} · ${edition}（MP4）`;
     download.setAttribute('aria-label', download.title);
-    const using3dFilm = !live && !startingScene && filmEdition === 'real3d' && hasReal3dFilm(variant);
+    const using3dFilm = !live && !startingScene && sceneStyle === 'real3d' && hasReal3dFilm(variant);
     quality.hidden = !live && (using3dFilm || !boss.light?.[variant]);
     const light = !live && !using3dFilm && !quality.hidden && quality.value === 'light';
     const request = { run, at:t, light, boot:startingScene };
@@ -1475,12 +1486,14 @@
     destroyScene();
     releaseMedia(movie);
     boss = bosses[n];
-    $('#teach span').textContent = boss.cycles ? '阶段连讲' : '机制教学';
+    $('#teach span').textContent = boss.cycles ? '阶段连讲' : '机制讲解';
     $('#prev span').textContent = boss.cycles ? '上一阶段' : '上一段';
     $('#next span').textContent = boss.cycles ? '下一阶段' : '下一段';
     $('#loop span').textContent = boss.cycles ? '阶段循环' : '单段循环';
     const liveCapable = hasLiveScene();
-    $('#renderMode').hidden = !liveCapable;
+    const styleCapable = liveCapable || Boolean(boss?.films3d && Object.keys(boss.films3d).length);
+    $('#renderMode').hidden = !styleCapable;
+    if ($('#playbackMode')) $('#playbackMode').hidden = !liveCapable;
     if ($('#practiceMode')) $('#practiceMode').hidden = !current.ptr && !boss.live;
     if (!scene) notice();
     const teaching = !!boss.films.lesson;
@@ -1567,7 +1580,6 @@
       step = bosses[pos].rows.findIndex(r => r.original === step);
     preferVideo = Boolean(state.video);
     sceneStyle = state.style || 'real3d';
-    filmEdition = state.edition || 'real3d';
     choose(pos, Number(full), step, false, state.video);
   }
   season.onchange = () => {
@@ -1585,7 +1597,7 @@
     selectVariant(next);
     const full = !!next.clip.films.full && (mode || !next.clip.films.lesson);
     const first = next.clip.cycles ? 0 : (order(next.index)[0] ?? 0);
-    history.pushState({depth:depth ? depth+1 : 0, role, video, style:sceneStyle, edition:filmEdition}, '', link(next.clip, full ? 'all' : first));
+    history.pushState({depth:depth ? depth+1 : 0, role, video, style:sceneStyle}, '', link(next.clip, full ? 'all' : first));
     choose(next.index, Number(full), null, false, video);
   };
   function voiceState() {
@@ -1639,7 +1651,6 @@
     const fragment = link(clip, full ? (step === null ? 'all' : 'full-' + step) : step);
     preferVideo = false;
     sceneStyle = 'real3d';
-    filmEdition = 'real3d';
     history.pushState({depth:1, role}, '', fragment);
     choose(index, Number(full), step, !!button.closest('.focus'));
   };
